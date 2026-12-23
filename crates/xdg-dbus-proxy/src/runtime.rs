@@ -1327,10 +1327,7 @@ mod tests {
             )
             .unwrap();
         policy
-            .add_access(
-                AccessLevel::Own,
-                NamePattern::new(NamePatternKind::Exact, "org.container.Service").unwrap(),
-            )
+            .add_own(NamePattern::new(NamePatternKind::Exact, "org.container.Service").unwrap())
             .unwrap();
         policy
             .add_access(

@@ -17,7 +17,7 @@ pub use {
     },
     routing::{RouteError, RouteRule, RouteTarget, Router},
     rules::{
-        AccessLevel, BroadcastRule, BusManagementCall, ManagementDecision, MessageRule, Policy,
-        PolicyContext, PolicyError, SessionPolicyState,
+        AccessLevel, BroadcastRule, BusManagementCall, ClientDestinationSelector, InboundRule,
+        ManagementDecision, MessageRule, Policy, PolicyContext, PolicyError, SessionPolicyState,
     },
 };

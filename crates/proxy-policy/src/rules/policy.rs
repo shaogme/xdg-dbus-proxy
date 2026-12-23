@@ -1,8 +1,8 @@
 use dbus_wire::{Header, MatchMessage, MatchRule, MessageKind};
 
 use super::{
-    AccessLevel, BroadcastRule, BusManagementCall, ManagementDecision, MessageRule, PolicyContext,
-    PolicyError, SessionPolicyState,
+    AccessLevel, BroadcastRule, BusManagementCall, InboundRule, ManagementDecision, MessageRule,
+    PolicyContext, PolicyError, SessionPolicyState,
     pid_policy::PidPolicyMatcher,
     validation::{NamedAuthorization, RuleValidation},
 };
@@ -19,6 +19,8 @@ pub struct Policy {
     own: Vec<NamePattern>,
     calls: Vec<MessageRule>,
     broadcasts: Vec<BroadcastRule>,
+    callbacks: Vec<InboundRule>,
+    unicast_signals: Vec<InboundRule>,
 }
 
 impl Policy {
@@ -46,20 +48,19 @@ impl Policy {
         &self.broadcasts
     }
 
+    pub(super) fn callback_rules(&self) -> &[InboundRule] {
+        &self.callbacks
+    }
+
+    pub(super) fn unicast_signal_rules(&self) -> &[InboundRule] {
+        &self.unicast_signals
+    }
+
     pub fn add_access(
         &mut self,
         level: AccessLevel,
         selector: impl Into<PolicyNameSelector>,
     ) -> Result<(), PolicyError> {
-        if level == AccessLevel::Own {
-            let PolicyNameSelector::WellKnown(pattern) = selector.into() else {
-                return Err(PolicyError::UniqueNameCannotBeOwned);
-            };
-            if !self.own.contains(&pattern) {
-                self.own.push(pattern);
-            }
-            return Ok(());
-        }
         let selector = selector.into();
         let rules = if level == AccessLevel::See {
             &mut self.see
@@ -68,6 +69,13 @@ impl Policy {
         };
         if !rules.contains(&selector) {
             rules.push(selector);
+        }
+        Ok(())
+    }
+
+    pub fn add_own(&mut self, pattern: NamePattern) -> Result<(), PolicyError> {
+        if !self.own.contains(&pattern) {
+            self.own.push(pattern);
         }
         Ok(())
     }
@@ -81,6 +89,18 @@ impl Policy {
     pub fn add_broadcast_rule(&mut self, rule: BroadcastRule) {
         if !self.broadcasts.contains(&rule) {
             self.broadcasts.push(rule);
+        }
+    }
+
+    pub fn add_callback_rule(&mut self, rule: InboundRule) {
+        if !self.callbacks.contains(&rule) {
+            self.callbacks.push(rule);
+        }
+    }
+
+    pub fn add_unicast_signal_rule(&mut self, rule: InboundRule) {
+        if !self.unicast_signals.contains(&rule) {
+            self.unicast_signals.push(rule);
         }
     }
 
@@ -188,53 +208,144 @@ impl Policy {
             .is_some_and(|level| level >= AccessLevel::Talk)
     }
 
-    pub fn allows_backend_method_call(
-        &self,
-        header: &Header,
-        context: PolicyContext<'_>,
-        session: &SessionPolicyState,
-    ) -> bool {
-        header.kind() == MessageKind::MethodCall
-            && header.destination().is_some_and(|destination| {
-                Self::backend_destination_is_current_client(destination, context)
-            })
-            && header.sender().is_some_and(|sender| {
-                self.access_level_for_session(sender, context, session)
-                    .is_some_and(|level| level >= AccessLevel::Talk)
-            })
-    }
-
-    pub fn allows_backend_unicast_signal(
-        &self,
-        header: &Header,
-        context: PolicyContext<'_>,
-        session: &SessionPolicyState,
-    ) -> bool {
-        header.kind() == MessageKind::Signal
-            && header.destination().is_some_and(|destination| {
-                Self::backend_destination_is_current_client(destination, context)
-            })
-            && header.sender().is_some_and(|sender| {
-                self.access_level_for_session(sender, context, session)
-                    .is_some_and(|level| level >= AccessLevel::Talk)
-            })
-    }
-
-    fn backend_destination_is_current_client(
-        destination: &str,
-        context: PolicyContext<'_>,
-    ) -> bool {
-        let Some(client_unique_name) = context.client_unique_name else {
+    pub fn allows_backend_inbound(&self, header: &Header, context: PolicyContext<'_>) -> bool {
+        let rules = match header.kind() {
+            MessageKind::MethodCall => &self.callbacks,
+            MessageKind::Signal if header.destination().is_some() => &self.unicast_signals,
+            _ => return false,
+        };
+        let Some(destination) = header.destination() else {
             return false;
         };
-        if !Header::is_valid_unique_name(client_unique_name) {
+        let Some(destination_identity) = Self::backend_destination_identity(destination, context)
+        else {
             return false;
+        };
+        let Some(sender) = header.sender() else {
+            return false;
+        };
+        self.backend_sender_has_talk(sender, context)
+            || Self::inbound_rules_match(rules, sender, &destination_identity, header, context)
+    }
+
+    fn backend_destination_identity(
+        destination: &str,
+        context: PolicyContext<'_>,
+    ) -> Option<(String, Option<u32>)> {
+        let client_unique_name = context.client_unique_name?;
+        if !Header::is_valid_unique_name(client_unique_name) {
+            return None;
         }
         if destination == client_unique_name {
-            return true;
+            return Some((destination.to_owned(), context.client_host_process_id));
         }
-        Header::is_valid_well_known_name(destination)
-            && context.owners.owner_of(destination) == Some(client_unique_name)
+        if !Header::is_valid_well_known_name(destination) || !context.owners.snapshot_complete() {
+            return None;
+        }
+        let source = if let Some(target) = context
+            .router
+            .and_then(|router| router.alias_target_for(destination))
+        {
+            if context.backend != Some(target.backend.as_str()) {
+                return None;
+            }
+            target.destination.as_str()
+        } else {
+            destination
+        };
+        if context.owners.owner_of(source) != Some(client_unique_name) {
+            return None;
+        }
+        let visible = context
+            .router
+            .zip(context.backend)
+            .and_then(|(router, backend)| router.visible_alias_for(backend, source))
+            .unwrap_or(source);
+        Some((
+            visible.to_owned(),
+            PidPolicyMatcher::process_id_for_source_name(source, context),
+        ))
+    }
+
+    fn backend_sender_has_talk(&self, sender: &str, context: PolicyContext<'_>) -> bool {
+        Self::backend_sender_candidates(sender, context).is_some_and(|candidates| {
+            candidates.iter().any(|(visible, source)| {
+                let process_id = PidPolicyMatcher::process_id_for_source_name(source, context);
+                self.talk
+                    .iter()
+                    .any(|selector| selector.matches_identity(visible, process_id))
+            })
+        })
+    }
+
+    fn inbound_rules_match(
+        rules: &[InboundRule],
+        sender: &str,
+        destination: &(String, Option<u32>),
+        header: &Header,
+        context: PolicyContext<'_>,
+    ) -> bool {
+        let Some(candidates) = Self::backend_sender_candidates(sender, context) else {
+            return false;
+        };
+        rules.iter().any(|rule| {
+            rule.matches_header_fields(header)
+                && rule.destination_matches(&destination.0, destination.1)
+                && candidates.iter().any(|(visible, source)| {
+                    rule.sender_matches(
+                        visible,
+                        PidPolicyMatcher::process_id_for_source_name(source, context),
+                    )
+                })
+        })
+    }
+
+    fn backend_sender_candidates(
+        sender: &str,
+        context: PolicyContext<'_>,
+    ) -> Option<Vec<(String, String)>> {
+        if Header::is_valid_unique_name(sender) {
+            let mut candidates = vec![(sender.to_owned(), sender.to_owned())];
+            if context.owners.snapshot_complete() {
+                for source in context.owners.names_owned_by(sender) {
+                    let visible = context
+                        .router
+                        .zip(context.backend)
+                        .and_then(|(router, backend)| router.visible_alias_for(backend, source))
+                        .unwrap_or(source);
+                    candidates.push((source.to_owned(), source.to_owned()));
+                    if visible != source {
+                        candidates.push((visible.to_owned(), source.to_owned()));
+                    }
+                }
+            }
+            return Some(candidates);
+        }
+        if !Header::is_valid_well_known_name(sender) || !context.owners.snapshot_complete() {
+            return None;
+        }
+        let source = if let Some(target) = context
+            .router
+            .and_then(|router| router.alias_target_for(sender))
+        {
+            if context.backend != Some(target.backend.as_str()) {
+                return None;
+            }
+            target.destination.as_str()
+        } else {
+            sender
+        };
+        context.owners.owner_of(source)?;
+        let visible = context
+            .router
+            .zip(context.backend)
+            .and_then(|(router, backend)| router.visible_alias_for(backend, source))
+            .unwrap_or(source);
+        let mut candidates = vec![(source.to_owned(), source.to_owned())];
+        if visible != source {
+            candidates.push((visible.to_owned(), source.to_owned()));
+        }
+        Some(candidates)
     }
 
     pub fn allows_broadcast_signal(
@@ -249,39 +360,53 @@ impl Policy {
         let Some(sender) = message.header.sender() else {
             return false;
         };
+        let snapshot_complete = context.owners.snapshot_complete();
+        if !snapshot_complete && !Header::is_valid_unique_name(sender) {
+            return false;
+        }
         let mut sender_names = vec![sender];
-        for owned_name in context.owners.names_owned_by(sender) {
-            sender_names.push(owned_name);
-            let visible_name = PidPolicyMatcher::visible_name_for_source(owned_name, context);
-            if visible_name != owned_name {
-                sender_names.push(visible_name);
+        if snapshot_complete {
+            for owned_name in context.owners.names_owned_by(sender) {
+                sender_names.push(owned_name);
+                let visible_name = PidPolicyMatcher::visible_name_for_source(owned_name, context);
+                if visible_name != owned_name {
+                    sender_names.push(visible_name);
+                }
             }
         }
         if !session.has_matching_subscription_with_sender_names(message, &sender_names) {
             return false;
         }
-        self.access_level_for(sender, context)
-            .is_some_and(|level| level >= AccessLevel::Talk)
-            || self.broadcasts.iter().any(|rule| {
-                rule.matches_identity(
-                    sender,
-                    message.header,
-                    PidPolicyMatcher::process_id_for_source_name(
-                        PidPolicyMatcher::source_name_for_visible(sender, context),
-                        context,
-                    ),
-                )
-            })
-            || context.owners.names_owned_by(sender).any(|owned_name| {
-                let visible_name = PidPolicyMatcher::visible_name_for_source(owned_name, context);
-                self.broadcasts.iter().any(|rule| {
-                    rule.matches_identity(
-                        visible_name,
-                        message.header,
-                        PidPolicyMatcher::process_id_for_source_name(owned_name, context),
-                    )
-                })
-            })
+        let source_name = PidPolicyMatcher::source_name_for_visible(sender, context);
+        let process_id = if snapshot_complete {
+            PidPolicyMatcher::process_id_for_source_name(source_name, context)
+        } else if context.client_unique_name == Some(source_name) {
+            PidPolicyMatcher::requester_process_id(context)
+        } else {
+            None
+        };
+        let sender_access = if snapshot_complete {
+            self.access_level_for(sender, context)
+        } else {
+            self.direct_level_for_process_id(sender, process_id)
+        };
+        sender_access.is_some_and(|level| level >= AccessLevel::Talk)
+            || self
+                .broadcasts
+                .iter()
+                .any(|rule| rule.matches_identity(sender, message.header, process_id))
+            || (snapshot_complete
+                && context.owners.names_owned_by(sender).any(|owned_name| {
+                    let visible_name =
+                        PidPolicyMatcher::visible_name_for_source(owned_name, context);
+                    self.broadcasts.iter().any(|rule| {
+                        rule.matches_identity(
+                            visible_name,
+                            message.header,
+                            PidPolicyMatcher::process_id_for_source_name(owned_name, context),
+                        )
+                    })
+                }))
     }
 
     pub fn filter_names<'a>(
@@ -420,7 +545,7 @@ impl Policy {
                 NamedAuthorization {
                     input_signature: "s",
                     output_signature: "as",
-                    required_level: AccessLevel::Own,
+                    required_level: AccessLevel::See,
                     hidden_decision: ManagementDecision::Deny,
                 },
             ),
@@ -480,6 +605,14 @@ impl Policy {
         context: PolicyContext<'_>,
     ) -> Option<AccessLevel> {
         let process_id = PidPolicyMatcher::process_id_for_source_name(owner_name, context);
+        self.direct_level_for_process_id(name, process_id)
+    }
+
+    fn direct_level_for_process_id(
+        &self,
+        name: &str,
+        process_id: Option<u32>,
+    ) -> Option<AccessLevel> {
         let see = self
             .see
             .iter()
@@ -488,13 +621,7 @@ impl Policy {
             .talk
             .iter()
             .any(|pattern| pattern.matches_identity(name, process_id));
-        let own = self
-            .own
-            .iter()
-            .any(|pattern| pattern.matches_identity(name, process_id));
-        if own {
-            Some(AccessLevel::Own)
-        } else if talk {
+        if talk {
             Some(AccessLevel::Talk)
         } else if see {
             Some(AccessLevel::See)
@@ -504,14 +631,14 @@ impl Policy {
     }
 
     fn access_level_for(&self, name: &str, context: PolicyContext<'_>) -> Option<AccessLevel> {
-        if name == BUS_NAME || context.client_unique_name == Some(name) {
-            return Some(AccessLevel::Own);
-        }
+        let identity_see = (name == BUS_NAME || context.client_unique_name == Some(name))
+            .then_some(AccessLevel::See);
         let direct = self.direct_level_for(
             name,
             PidPolicyMatcher::source_name_for_visible(name, context),
             context,
         );
+        let direct = RuleValidation::max_level(identity_see, direct);
         if RuleValidation::is_unique_name(name) {
             let owner_level = context
                 .owners

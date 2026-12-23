@@ -95,13 +95,14 @@ The real-bus cases exercise:
   peer `NSpid` field; missing mappings deny PID-ID OWN rules while exact and
   namespace OWN rules remain usable.
 - Direct `:*` / `kind: unique` policy selectors for unique-name SEE and TALK,
-  inbound method calls and unicast signals before peer observation, and
-  broadcast rules that still require matching message fields and a client
-  `AddMatch` subscription. Old `sloppy_names` configuration and
-  `--sloppy-names` options report their migration paths.
+  separate callback and unicast-signal rules, owner snapshot fail-closed
+  behavior, alias and PID identity checks, and broadcast rules that still
+  require matching message fields and a client `AddMatch` subscription. Old
+  `sloppy_names` configuration and `--sloppy-names` options report their
+  migration paths.
 - Delivery of a signal addressed to a unique name only to its target session.
-- Hidden-name behavior for management queries and the distinct scope of
-  `SEE`, `TALK`, `OWN`, and unions of detailed call rules.
+- Hidden-name behavior for management queries, `ListQueuedOwners` requiring
+  SEE, and OWN granting only `RequestName` and `ReleaseName`.
 - Alias translation in bus-management replies and owner-change events.
 - Name-owner release and reacquisition, including the client's merged bus view.
 - Routing to two physical backends, alias presentation, route precedence,

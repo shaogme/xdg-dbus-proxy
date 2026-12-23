@@ -61,7 +61,7 @@
       "additionalProperties": false
     },
     "policyNameSelector": {
-      "description": "Well-known name patterns retain their exact, namespace, and PID-ID behavior. The unique selector matches any valid backend D-Bus unique name. TALK on unique names grants broad TALK access. This selector is only for see, talk, calls, and broadcasts; own, routes, and denies use namePattern.",
+      "description": "Well-known name patterns retain their exact, namespace, and PID-ID behavior. The unique selector matches any valid backend D-Bus unique name. TALK on unique names grants broad TALK access. This selector is used by see, talk, calls, broadcasts, callbacks, and unicast_signals; own, routes, and denies use namePattern.",
       "oneOf": [
         { "$ref": "#/$defs/namePattern" },
         {
@@ -149,6 +149,42 @@
       },
       "additionalProperties": false
     },
+    "clientDestinationSelector": {
+      "description": "Destination exact, namespace, and pid_id selectors match a well-known name only after the selected backend confirms that the name belongs to the current client. Unique matches only that client's backend unique name.",
+      "oneOf": [
+        { "$ref": "#/$defs/namePattern" },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "const": "unique" } },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "callbackRule": {
+      "type": "object",
+      "required": ["sender", "destination", "interface", "member"],
+      "properties": {
+        "sender": { "$ref": "#/$defs/policyNameSelector" },
+        "destination": { "$ref": "#/$defs/clientDestinationSelector" },
+        "path": { "$ref": "#/$defs/pathPattern" },
+        "interface": { "$ref": "#/$defs/interfaceName" },
+        "member": { "$ref": "#/$defs/memberName" }
+      },
+      "additionalProperties": false
+    },
+    "unicastSignalRule": {
+      "type": "object",
+      "required": ["sender", "destination", "interface", "member"],
+      "properties": {
+        "sender": { "$ref": "#/$defs/policyNameSelector" },
+        "destination": { "$ref": "#/$defs/clientDestinationSelector" },
+        "path": { "$ref": "#/$defs/pathPattern" },
+        "interface": { "$ref": "#/$defs/interfaceName" },
+        "member": { "$ref": "#/$defs/memberName" }
+      },
+      "additionalProperties": false
+    },
     "bodyPredicate": {
       "oneOf": [
         {
@@ -188,7 +224,9 @@
         "talk": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
         "own": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
         "calls": { "type": "array", "items": { "$ref": "#/$defs/callRule" } },
-        "broadcasts": { "type": "array", "items": { "$ref": "#/$defs/broadcastRule" } }
+        "broadcasts": { "type": "array", "items": { "$ref": "#/$defs/broadcastRule" } },
+        "callbacks": { "type": "array", "items": { "$ref": "#/$defs/callbackRule" } },
+        "unicast_signals": { "type": "array", "items": { "$ref": "#/$defs/unicastSignalRule" } }
       },
       "additionalProperties": false
     },

@@ -37,6 +37,7 @@ pub struct OwnerTracker {
     maximum_names: usize,
     maximum_pending_changes: usize,
     snapshot_pending: bool,
+    snapshot_complete: bool,
 }
 
 #[derive(Default)]
@@ -102,6 +103,7 @@ impl OwnerTracker {
             maximum_names,
             maximum_pending_changes: maximum_names.saturating_mul(4).max(maximum_names),
             snapshot_pending: false,
+            snapshot_complete: true,
         })
     }
 
@@ -114,6 +116,7 @@ impl OwnerTracker {
         self.pending_owner_states.clear();
         self.pending_process_id_queries.clear();
         self.snapshot_pending = true;
+        self.snapshot_complete = false;
         Ok(())
     }
 
@@ -186,6 +189,7 @@ impl OwnerTracker {
             .retain(|owner, _| self.owners.values().any(|current| current == owner));
         self.pending_process_id_queries.clear();
         self.snapshot_pending = false;
+        self.snapshot_complete = true;
         Ok(())
     }
 
@@ -255,6 +259,10 @@ impl OwnerTracker {
 
     pub fn owner_of(&self, name: &str) -> Option<&str> {
         self.owners.get(name).map(String::as_str)
+    }
+
+    pub fn snapshot_complete(&self) -> bool {
+        self.snapshot_complete && !self.snapshot_pending
     }
 
     pub fn process_id_for_name(&self, name: &str) -> Option<u32> {
@@ -341,6 +349,7 @@ impl OwnerTracker {
         self.pending_owner_states.clear();
         self.pending_process_id_queries.clear();
         self.snapshot_pending = false;
+        self.snapshot_complete = true;
     }
 
     pub fn abort_snapshot(&mut self) {
@@ -350,6 +359,7 @@ impl OwnerTracker {
         self.pending_change_index.clear();
         self.pending_owner_states.clear();
         self.snapshot_pending = false;
+        self.snapshot_complete = false;
     }
 }
 
@@ -570,6 +580,23 @@ fn valid_unique_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{NameOwnerChange, OwnerTracker, SharedOwnerTracker};
+
+    #[test]
+    fn snapshot_completeness_clears_during_pending_and_failed_snapshots() {
+        let mut owners = OwnerTracker::new(8).unwrap();
+        assert!(owners.snapshot_complete());
+        owners.begin_snapshot().unwrap();
+        assert!(!owners.snapshot_complete());
+        owners
+            .apply_snapshot([(String::from("org.example.Service"), String::from(":1.8"))])
+            .unwrap();
+        assert!(owners.snapshot_complete());
+
+        owners.begin_snapshot().unwrap();
+        owners.abort_snapshot();
+        assert!(!owners.snapshot_complete());
+        assert_eq!(owners.owner_of("org.example.Service"), None);
+    }
 
     #[test]
     fn sessions_share_one_snapshot_and_owner_state_until_the_last_session_closes() {

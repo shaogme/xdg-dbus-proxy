@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use dbus_wire::{BodyValue, Header};
 
 use super::{PolicyError, validation::RuleValidation};
-use crate::{ArgumentValue, BodyPredicate, PathPattern, PolicyNameSelector};
+use crate::{ArgumentValue, BodyPredicate, NamePattern, PathPattern, PolicyNameSelector};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MessageRule {
@@ -18,6 +18,21 @@ pub struct MessageRule {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BroadcastRule {
     rule: MessageRule,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClientDestinationSelector {
+    WellKnown(NamePattern),
+    Unique,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InboundRule {
+    sender: PolicyNameSelector,
+    destination: ClientDestinationSelector,
+    path: Option<PathPattern>,
+    interface: String,
+    member: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -233,6 +248,72 @@ impl BroadcastRule {
         process_id: Option<u32>,
     ) -> bool {
         self.rule.matches_identity(sender, header, process_id)
+    }
+}
+
+impl ClientDestinationSelector {
+    pub(super) fn matches_identity(&self, name: &str, process_id: Option<u32>) -> bool {
+        match self {
+            Self::WellKnown(pattern) => pattern.matches_identity(name, process_id),
+            Self::Unique => Header::is_valid_unique_name(name),
+        }
+    }
+
+    pub(super) fn well_known_pattern(&self) -> Option<&NamePattern> {
+        match self {
+            Self::WellKnown(pattern) => Some(pattern),
+            Self::Unique => None,
+        }
+    }
+}
+
+impl InboundRule {
+    pub fn new(
+        sender: impl Into<PolicyNameSelector>,
+        destination: ClientDestinationSelector,
+        path: Option<PathPattern>,
+        interface: impl Into<String>,
+        member: impl Into<String>,
+    ) -> Result<Self, PolicyError> {
+        let interface = interface.into();
+        if !RuleValidation::valid_dotted_identifier(&interface) {
+            return Err(PolicyError::InvalidInterface);
+        }
+        let member = member.into();
+        if !RuleValidation::valid_identifier(&member) {
+            return Err(PolicyError::InvalidMember);
+        }
+        Ok(Self {
+            sender: sender.into(),
+            destination,
+            path,
+            interface,
+            member,
+        })
+    }
+
+    pub(super) fn sender_matches(&self, name: &str, process_id: Option<u32>) -> bool {
+        self.sender.matches_identity(name, process_id)
+    }
+
+    pub(super) fn destination_matches(&self, name: &str, process_id: Option<u32>) -> bool {
+        self.destination.matches_identity(name, process_id)
+    }
+
+    pub(super) fn matches_header_fields(&self, header: &Header) -> bool {
+        self.path
+            .as_ref()
+            .is_none_or(|pattern| header.path().is_some_and(|path| pattern.matches(path)))
+            && header.interface() == Some(self.interface.as_str())
+            && header.member() == Some(self.member.as_str())
+    }
+
+    pub(super) fn sender_selector(&self) -> &PolicyNameSelector {
+        &self.sender
+    }
+
+    pub(super) fn destination_selector(&self) -> &ClientDestinationSelector {
+        &self.destination
     }
 }
 

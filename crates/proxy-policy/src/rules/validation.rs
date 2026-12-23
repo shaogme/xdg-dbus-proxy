@@ -9,7 +9,6 @@ const MAX_IDENTIFIER_BYTES: usize = 255;
 pub enum AccessLevel {
     See,
     Talk,
-    Own,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

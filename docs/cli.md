@@ -83,7 +83,7 @@ zero, leading zeros, and overflow are invalid. The item ID must contain one or
 more ASCII decimal digits. It may have leading zeros and is not converted to an
 integer. Extra fields are invalid. Route and deny rules use this shape without
 querying an owner, so routing can happen before a service starts. Access, call,
-and broadcast rules additionally require the PID to equal the selected
+broadcast, callback, and unicast-signal rules additionally require the PID to equal the selected
 backend's reported PID for the current owner. Unknown or failed owner PID
 queries do not match. Exact and namespace policy rules do not depend on PID
 data. Aliases take the PID from the client-visible name and check it against
@@ -96,9 +96,11 @@ name-pattern kind from `pid_suffix` to `pid_id` and keep top-level
 Patterns do not match unique names such as `:1.42`. Policy selectors also
 accept `:*`, which matches every valid unique name. It is accepted only by
 `--see`, `--talk`, `--call`, and `--broadcast`; `--own` remains limited to
-well-known name patterns. The selector is policy syntax and is never treated as
-a D-Bus name or route destination. In a multi-backend proxy, it matches only
-valid unique names received from the backend currently being checked.
+well-known name patterns. In JSON, `{ "kind": "unique" }` is also accepted
+for callback and unicast-signal sender selectors, and separately for their
+client destination selector. The selector is policy syntax and is never
+treated as a D-Bus name or route destination. In a multi-backend proxy, sender
+selectors match names from the backend currently being checked.
 
 `--see=:*` makes unique names visible but does not allow ordinary calls or
 unicast signals. `--talk=:*` grants broad `TALK` access to all unique names and
@@ -106,25 +108,38 @@ allows ordinary calls and signals subject to the existing message checks. Use
 it only when the configuration intentionally grants that broad access. The
 removed `--sloppy-names` option reports `--see=:*` as its migration.
 
-Access grants accumulate. The highest matching level wins, with
-`OWN > TALK > SEE`:
+`SEE` and `TALK` grants accumulate independently. `OWN` is a separate
+permission:
 
 * `SEE` makes names visible and allows the relevant read-only name and owner
   queries.
 * `TALK` permits ordinary method calls and signals, subject to message rules.
-* `OWN` also permits name ownership operations.
+* `OWN` permits `RequestName` and `ReleaseName` for matching well-known names.
+  It does not grant ordinary-message access, name visibility, or read-only
+  owner queries.
 
 Backend-initiated method calls and unicast signals can target the client's
 backend unique name or a well-known name currently owned by the client on that
-backend. The proxy checks target ownership separately from sender access: the
-sender still needs at least `TALK`, and `OWN` on the target does not authorize
-delivery. Unknown ownership or ownership by another client is denied. A sender
-with `OWN` meets the sender threshold because it is above `TALK` in the access
-ordering.
+backend. The proxy checks target ownership separately from sender access. An
+explicit sender `TALK` grant authorizes either message type. Otherwise a
+matching JSON `callbacks` or `unicast_signals` rule authorizes only that
+message type. Unknown or transferred ownership is denied, and owner-dependent
+checks fail closed while an owner snapshot is pending or has failed.
 
 Detailed call and broadcast rules grant narrower permissions. A rule's name
 and each configured method, path, interface, or member field must match.
 Repeating a rule option adds an alternative.
+
+JSON `callbacks` rules authorize backend method calls addressed to the current
+client. `unicast_signals` rules authorize backend signals with a destination.
+Each rule requires `sender`, `destination`, `interface`, and `member`; `path`
+is optional. All fields match together, and rules within an array are
+alternatives. Sender selectors have the same exact, namespace, PID-ID, and
+unique forms as `see` and `talk`. Destination selectors use exact, namespace,
+or PID-ID well-known-name patterns, or `{ "kind": "unique" }` for the current
+client's backend unique name. Well-known destinations must belong to the
+client on the current backend, and the client-visible alias is used for
+pattern matching. These rules do not authorize broadcast signals.
 
 ### Legacy call and broadcast rule syntax
 
@@ -270,8 +285,8 @@ Each route has a `name` pattern and a `backend` identifier:
 Name-pattern kinds are `exact`, `namespace`, and `pid_id`. Namespace patterns
 match the base and dotted descendants. `pid_id` patterns match exactly
 `BASE-PID-ID`, with a canonical positive `u32` PID and a nonempty ASCII decimal
-ID. Route and deny patterns use this shape alone. For access, call, and
-broadcast rules, the PID must also equal the current owner's process PID
+ID. Route and deny patterns use this shape alone. For access, call, broadcast,
+callback, and unicast-signal rules, the PID must also equal the current owner's process PID
 reported by that backend's D-Bus daemon. The ID does not take part in owner
 identity checks. Missing, failed, or stale owner PID data makes the rule fail
 closed. Exact and namespace policy patterns do not depend on PID data. Route
@@ -304,8 +319,8 @@ static policy, and dynamic policy.
 
 ### Filter policy fields
 
-The `policy` object may contain `see`, `talk`, `own`, `calls`, and
-`broadcasts` arrays. Access arrays contain name-pattern objects such as
+The `policy` object may contain `see`, `talk`, `own`, `calls`, `broadcasts`,
+`callbacks`, and `unicast_signals` arrays. Access arrays contain name-pattern objects such as
 `{ "kind": "exact", "base": "org.example.Service" }`.
 
 Call rules require `name` and may specify `path`, `interface`, `member`,

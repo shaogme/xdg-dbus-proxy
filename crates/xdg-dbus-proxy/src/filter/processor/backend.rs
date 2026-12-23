@@ -63,7 +63,7 @@ impl BackendFrameProcessor {
                 let header = frame.header();
                 let allowed = {
                     let owners = context.owners.read();
-                    context.policy.allows_backend_method_call(
+                    context.policy.allows_backend_inbound(
                         header,
                         PolicyContext {
                             owners: &owners,
@@ -73,7 +73,6 @@ impl BackendFrameProcessor {
                             router: Some(context.router),
                             backend: Some(context.backend),
                         },
-                        context.session,
                     )
                 };
                 context.logger.policy_decision(PolicyLogData {
@@ -97,17 +96,28 @@ impl BackendFrameProcessor {
                     );
                 }
                 observe_peer(context.session, header.sender())?;
+                let sender_alias = visible_sender_alias(context, header);
+                let source_sender = header.sender().map(str::to_owned);
+                let visible_destination = sender_alias.clone().or_else(|| source_sender.clone());
+                let mut expectation = ReplyExpectation::method_call(
+                    context.backend.to_owned(),
+                    ExpectedSender::Absent,
+                    ExpectedDestination::Exact(visible_destination),
+                    None,
+                );
+                if let Some(source_sender) = source_sender
+                    && sender_alias
+                        .as_deref()
+                        .is_some_and(|alias| alias != source_sender)
+                {
+                    expectation = expectation.with_forward_reply_destination(source_sender);
+                }
                 let mapped = if header.flags() & 1 != 0 {
                     allocate_serial(context.backend_replies)?
                 } else {
                     match context.backend_replies.register_call(
                         header.serial(),
-                        ReplyExpectation::method_call(
-                            context.backend.to_owned(),
-                            ExpectedSender::Absent,
-                            ExpectedDestination::Exact(header.sender().map(str::to_owned)),
-                            None,
-                        ),
+                        expectation,
                         Instant::now(),
                     ) {
                         Ok(mapped) => mapped,
@@ -130,7 +140,15 @@ impl BackendFrameProcessor {
                         }
                     }
                 };
-                let rewritten = frame
+                let mut rewritten = frame;
+                if let Some(alias) = sender_alias
+                    && rewritten.header().sender() != Some(alias.as_str())
+                {
+                    rewritten = rewritten
+                        .rewrite_sender(Some(alias))
+                        .map_err(FrameTools::frame_rewrite_error)?;
+                }
+                let rewritten = rewritten
                     .rewrite_serial(mapped)
                     .map_err(FrameTools::frame_rewrite_error)?;
                 Ok(vec![OutboundFrame::new(
@@ -221,32 +239,16 @@ impl BackendFrameProcessor {
                         )?;
                     }
                 }
-                let sender_alias = {
-                    let owners = context.owners.read();
-                    source_header.sender().and_then(|sender| {
-                        context
-                            .router
-                            .visible_alias_for_unique_source(context.backend, sender)
-                            .map(str::to_owned)
-                            .or_else(|| {
-                                owners.names_owned_by(sender).find_map(|name| {
-                                    context
-                                        .router
-                                        .visible_alias_for_unique_source(context.backend, name)
-                                        .map(str::to_owned)
-                                })
-                            })
-                    })
-                };
-                if let Some(alias) = sender_alias
+                let has_destination = source_header.destination().is_some();
+                let sender_alias = visible_sender_alias(context, &source_header);
+                if !has_destination
+                    && let Some(alias) = sender_alias.as_ref()
                     && signal.header().sender() != Some(alias.as_str())
                 {
                     signal = signal
-                        .rewrite_sender(Some(alias))
+                        .rewrite_sender(Some(alias.clone()))
                         .map_err(FrameTools::frame_rewrite_error)?;
                 }
-                let header = signal.header();
-                let body = FrameTools::frame_body(&signal);
                 let allowed = {
                     let owners = context.owners.read();
                     let policy_context = PolicyContext {
@@ -257,13 +259,13 @@ impl BackendFrameProcessor {
                         router: Some(context.router),
                         backend: Some(context.backend),
                     };
-                    if header.destination().is_some() {
-                        context.policy.allows_backend_unicast_signal(
-                            header,
-                            policy_context,
-                            context.session,
-                        )
+                    if has_destination {
+                        context
+                            .policy
+                            .allows_backend_inbound(&source_header, policy_context)
                     } else {
+                        let header = signal.header();
+                        let body = FrameTools::frame_body(&signal);
                         let values = header.decode_body_match_arguments(body).map_err(|_| {
                             Error::new(ErrorKind::InvalidData, "invalid signal match arguments")
                         })?;
@@ -289,7 +291,7 @@ impl BackendFrameProcessor {
                         )
                     }
                 };
-                let reason = if header.destination().is_some() {
+                let reason = if has_destination {
                     PolicyLogReason::BackendUnicastSignalPolicy
                 } else {
                     PolicyLogReason::BackendBroadcastSignalPolicy
@@ -306,7 +308,15 @@ impl BackendFrameProcessor {
                     backend: Some(context.backend),
                 });
                 if allowed {
-                    observe_peer(context.session, header.sender())?;
+                    observe_peer(context.session, source_header.sender())?;
+                    if has_destination
+                        && let Some(alias) = sender_alias
+                        && signal.header().sender() != Some(alias.as_str())
+                    {
+                        signal = signal
+                            .rewrite_sender(Some(alias))
+                            .map_err(FrameTools::frame_rewrite_error)?;
+                    }
                     let rewritten = signal
                         .rewrite_serial(allocate_serial(context.backend_replies)?)
                         .map_err(FrameTools::frame_rewrite_error)?;
@@ -729,6 +739,27 @@ impl BackendFrameProcessor {
             .allocate_transient_serial()
             .map_err(|_| Error::new(ErrorKind::OutOfMemory, "D-Bus serial space is exhausted"))
     }
+}
+
+fn visible_sender_alias(context: &BackendFrameContext<'_>, header: &Header) -> Option<String> {
+    let sender = header.sender()?;
+    let direct_alias = context
+        .router
+        .visible_alias_for_unique_source(context.backend, sender)
+        .map(str::to_owned);
+    if direct_alias.is_some() {
+        return direct_alias;
+    }
+    let owners = context.owners.read();
+    if !owners.snapshot_complete() {
+        return None;
+    }
+    owners.names_owned_by(sender).find_map(|name| {
+        context
+            .router
+            .visible_alias_for_unique_source(context.backend, name)
+            .map(str::to_owned)
+    })
 }
 
 fn allocate_serial(replies: &mut ReplyState) -> Result<u32> {

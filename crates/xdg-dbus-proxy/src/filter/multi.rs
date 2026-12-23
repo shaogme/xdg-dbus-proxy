@@ -836,7 +836,7 @@ mod tests {
         name: NamePattern,
     ) -> FilterProcessor {
         let mut policy = Policy::new();
-        policy.add_access(AccessLevel::Own, name.clone()).unwrap();
+        policy.add_own(name.clone()).unwrap();
         policy.add_access(AccessLevel::Talk, name).unwrap();
         FilterProcessor::new(FilterProcessorOptions {
             client_host_process_id: None,
@@ -1161,6 +1161,16 @@ mod tests {
                 Some(String::from(":1.51")),
             ))
             .unwrap();
+        for index in [host_index, container_index] {
+            multi.processors[index]
+                .owner_tracker()
+                .observe_change(NameOwnerChange::new(
+                    "org.example.Service",
+                    None,
+                    Some(String::from(":1.42")),
+                ))
+                .unwrap();
+        }
 
         let callback = |serial, destination| {
             Frame::parse(
@@ -1501,10 +1511,7 @@ mod tests {
         .unwrap();
         let mut policy = Policy::new();
         policy
-            .add_access(
-                AccessLevel::Own,
-                NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
-            )
+            .add_own(NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap())
             .unwrap();
         let host_owners = SharedOwnerTracker::new(32).unwrap();
         let container_owners = SharedOwnerTracker::new(32).unwrap();
@@ -1911,6 +1918,14 @@ mod tests {
     async fn expired_backend_method_call_mapping_is_removed() {
         let mut multi = multi(Duration::from_millis(1));
         let host_index = complete_hello(&mut multi).await;
+        multi.processors[host_index]
+            .owner_tracker()
+            .observe_change(NameOwnerChange::new(
+                "org.example.Service",
+                None,
+                Some(String::from(":1.42")),
+            ))
+            .unwrap();
 
         let callback = Frame::parse(
             MessageBuilder::new(MessageKind::MethodCall, 30, ByteOrder::Little)
@@ -1957,6 +1972,14 @@ mod tests {
     async fn invalid_backend_callback_replies_do_not_consume_client_serial_mapping() {
         let mut multi = multi(Duration::from_secs(30));
         let host_index = complete_hello(&mut multi).await;
+        multi.processors[host_index]
+            .owner_tracker()
+            .observe_change(NameOwnerChange::new(
+                "org.example.Service",
+                None,
+                Some(String::from(":1.42")),
+            ))
+            .unwrap();
         let callback = Frame::parse(
             MessageBuilder::new(MessageKind::MethodCall, 32, ByteOrder::Little)
                 .path("/org/example/Service")
@@ -2303,6 +2326,14 @@ mod tests {
     async fn no_reply_backend_method_call_does_not_reserve_client_serial() {
         let mut multi = multi(Duration::from_secs(30));
         let index = complete_hello(&mut multi).await;
+        multi.processors[index]
+            .owner_tracker()
+            .observe_change(NameOwnerChange::new(
+                "org.example.Service",
+                None,
+                Some(String::from(":1.42")),
+            ))
+            .unwrap();
         let callback = Frame::parse(
             MessageBuilder::new(MessageKind::MethodCall, 61, ByteOrder::Little)
                 .flags(1)

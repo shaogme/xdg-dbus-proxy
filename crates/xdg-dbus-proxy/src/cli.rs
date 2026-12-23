@@ -46,7 +46,7 @@ Proxy options (apply to the preceding ADDRESS PATH pair):
   --auth-identity=proxy|peer     Select the backend authentication identity
   --remove-stale-socket          Remove a verified stale listener path
 
-Rules accumulate. Access levels combine as OWN > TALK > SEE. --fd uses the last value.
+SEE and TALK rules accumulate independently; --own controls name ownership. --fd uses the last value.
 Each --args descriptor is read through EOF; a trailing NUL adds no extra argument.
 Filtered routes may use distinct backend addresses. Bus name views are merged;
 match subscriptions and destination-less signals are sent to every backend.
@@ -353,7 +353,7 @@ impl ProxyOptions {
         }
         for pattern in self.own {
             policy
-                .add_access(AccessLevel::Own, pattern)
+                .add_own(pattern)
                 .map_err(|error| format!("invalid OWN selector: {error:?}"))?;
         }
         for rule in self.calls {

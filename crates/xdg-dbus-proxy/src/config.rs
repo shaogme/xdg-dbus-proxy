@@ -760,6 +760,47 @@ mod tests {
     }
 
     #[test]
+    fn version_one_accepts_separate_backend_inbound_rule_groups() {
+        let policy = r#""policy": {
+            "own": [{"kind": "exact", "base": "org.example.Owner"}],
+            "callbacks": [{
+                "sender": {"kind": "exact", "base": "org.example.Service"},
+                "destination": {"kind": "exact", "base": "org.example.Client"},
+                "path": {"kind": "exact", "value": "/org/example/Client"},
+                "interface": "org.example.Client1",
+                "member": "Notify"
+            }],
+            "unicast_signals": [{
+                "sender": {"kind": "unique"},
+                "destination": {"kind": "unique"},
+                "interface": "org.example.Events1",
+                "member": "Changed"
+            }]
+        }"#;
+        let configured = FILTER_CONFIG.replace(
+            "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
+            policy,
+        );
+
+        assert!(Config::parse(configured.as_bytes()).is_ok());
+        assert!(
+            parse_error(&configured.replace("\"sender\": {\"kind\": \"unique\"},", ""))
+                .contains("sender")
+        );
+        assert!(
+            parse_error(&configured.replace("\"member\": \"Notify\"", "\"unknown\": true"))
+                .contains("unknown")
+        );
+        assert!(
+            parse_error(&configured.replace(
+                "\"kind\": \"unique\"},\n                \"interface\"",
+                "\"kind\": \"any\"},\n                \"interface\""
+            ))
+            .contains("any")
+        );
+    }
+
+    #[test]
     fn rejects_unique_selectors_for_own_routes_and_denies() {
         let own = FILTER_CONFIG.replace(
             "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",

@@ -1,6 +1,7 @@
 use proxy_policy::{
-    AccessLevel, BodyPredicate, BroadcastRule, MessageRule, NamePattern, NamePatternKind,
-    PathPattern, PathPatternKind, Policy, PolicyNameSelector, PredicateValue,
+    AccessLevel, BodyPredicate, BroadcastRule, ClientDestinationSelector, InboundRule, MessageRule,
+    NamePattern, NamePatternKind, PathPattern, PathPatternKind, Policy, PolicyNameSelector,
+    PredicateValue,
 };
 use serde::Deserialize;
 use serde_json::{Number, Value};
@@ -16,6 +17,15 @@ enum NamePatternKindFile {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum PolicyNameSelectorFile {
+    Exact { base: String },
+    Namespace { base: String },
+    PidId { base: String },
+    Unique,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ClientDestinationSelectorFile {
     Exact { base: String },
     Namespace { base: String },
     PidId { base: String },
@@ -86,6 +96,16 @@ struct BroadcastRuleFile {
     member: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InboundRuleFile {
+    sender: PolicyNameSelectorFile,
+    destination: ClientDestinationSelectorFile,
+    path: Option<PathPatternFile>,
+    interface: String,
+    member: String,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PolicyFile {
@@ -99,6 +119,10 @@ pub(super) struct PolicyFile {
     calls: Vec<CallRuleFile>,
     #[serde(default)]
     broadcasts: Vec<BroadcastRuleFile>,
+    #[serde(default)]
+    callbacks: Vec<InboundRuleFile>,
+    #[serde(default)]
+    unicast_signals: Vec<InboundRuleFile>,
 }
 
 pub(super) struct PolicyConfig;
@@ -118,7 +142,7 @@ impl PolicyConfig {
         }
         for pattern in policy.own {
             result
-                .add_access(AccessLevel::Own, convert_name_pattern(pattern)?)
+                .add_own(convert_name_pattern(pattern)?)
                 .map_err(|error| format!("invalid OWN selector: {error:?}"))?;
         }
         for call in policy.calls {
@@ -134,8 +158,46 @@ impl PolicyConfig {
             .map_err(|error| format!("invalid broadcast rule: {error:?}"))?;
             result.add_broadcast_rule(BroadcastRule::new(rule));
         }
+        for callback in policy.callbacks {
+            result.add_callback_rule(convert_inbound_rule(callback)?);
+        }
+        for signal in policy.unicast_signals {
+            result.add_unicast_signal_rule(convert_inbound_rule(signal)?);
+        }
         Ok(result)
     }
+}
+
+fn convert_inbound_rule(rule: InboundRuleFile) -> Result<InboundRule, String> {
+    let destination = match rule.destination {
+        ClientDestinationSelectorFile::Exact { base } => {
+            convert_client_destination_pattern(NamePatternKind::Exact, base)?
+        }
+        ClientDestinationSelectorFile::Namespace { base } => {
+            convert_client_destination_pattern(NamePatternKind::Namespace, base)?
+        }
+        ClientDestinationSelectorFile::PidId { base } => {
+            convert_client_destination_pattern(NamePatternKind::PidId, base)?
+        }
+        ClientDestinationSelectorFile::Unique => ClientDestinationSelector::Unique,
+    };
+    InboundRule::new(
+        convert_policy_name_selector(rule.sender)?,
+        destination,
+        rule.path.map(convert_path_pattern).transpose()?,
+        rule.interface,
+        rule.member,
+    )
+    .map_err(|error| format!("invalid inbound rule: {error:?}"))
+}
+
+fn convert_client_destination_pattern(
+    kind: NamePatternKind,
+    base: String,
+) -> Result<ClientDestinationSelector, String> {
+    NamePattern::new(kind, base)
+        .map(ClientDestinationSelector::WellKnown)
+        .map_err(|error| format!("invalid destination pattern: {error:?}"))
 }
 
 fn convert_call_rule(call: CallRuleFile) -> Result<MessageRule, String> {

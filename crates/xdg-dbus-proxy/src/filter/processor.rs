@@ -329,11 +329,16 @@ impl FilterProcessor {
                     .accept_reply(&self.backend, header, now, |_| None)
                 {
                     Ok(accepted) => {
-                        let rewritten = frame
+                        let mut rewritten = frame
                             .rewrite_reply_serial(accepted.client_serial)
                             .map_err(FrameTools::frame_rewrite_error)?
                             .rewrite_serial(self.allocate_backend_serial()?)
                             .map_err(FrameTools::frame_rewrite_error)?;
+                        if let Some(destination) = accepted.forward_reply_destination {
+                            rewritten = rewritten
+                                .rewrite_destination(Some(destination))
+                                .map_err(FrameTools::frame_rewrite_error)?;
+                        }
                         Ok(vec![OutboundFrame::new(
                             FrameDestination::Backend,
                             rewritten.into_bytes(),
@@ -823,9 +828,10 @@ mod tests {
     use crate::logging::LogHandle;
     use dbus_wire::{BodyValue, ByteOrder, Frame, MatchRule, MessageBuilder, MessageKind};
     use proxy_policy::{
-        AccessLevel, AliasSpec, BroadcastRule, BusManagementCall, ManagementDecision, MessageRule,
-        NameOwnerChange, NamePattern, NamePatternKind, PathPattern, PathPatternKind, Policy,
-        PolicyContext, PolicyNameSelector, RouteRule, Router, SharedOwnerTracker,
+        AccessLevel, AliasSpec, BroadcastRule, BusManagementCall, ClientDestinationSelector,
+        InboundRule, ManagementDecision, MessageRule, NameOwnerChange, NamePattern,
+        NamePatternKind, PathPattern, PathPatternKind, Policy, PolicyContext, PolicyNameSelector,
+        RouteRule, Router, SharedOwnerTracker,
     };
     use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor};
 
@@ -1169,10 +1175,7 @@ mod tests {
             }
             let mut policy = Policy::new();
             policy
-                .add_access(
-                    AccessLevel::Own,
-                    NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-                )
+                .add_own(NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap())
                 .unwrap();
             let mut processor = FilterProcessor::new(FilterProcessorOptions {
                 client_host_process_id: Some(42),
@@ -1210,10 +1213,7 @@ mod tests {
     async fn release_name_uses_the_requester_pid_and_standard_signature() {
         let mut policy = Policy::new();
         policy
-            .add_access(
-                AccessLevel::Own,
-                NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-            )
+            .add_own(NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap())
             .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_host_process_id: Some(42),
@@ -1363,6 +1363,14 @@ mod tests {
         })
         .unwrap();
         processor.client_unique_name = Some(String::from(":1.42"));
+        processor
+            .owner_tracker()
+            .observe_change(NameOwnerChange::new(
+                "org.example.Service",
+                None,
+                Some(String::from(":1.41")),
+            ))
+            .unwrap();
         let backend_call = |serial| {
             MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
                 .path("/org/example/Service")
@@ -1702,6 +1710,14 @@ mod tests {
     async fn backend_call_replies_are_bound_to_the_original_sender_and_client_identity() {
         let mut processor = processor_with_talk();
         processor.client_unique_name = Some(String::from(":1.10"));
+        processor
+            .owner_tracker()
+            .observe_change(NameOwnerChange::new(
+                "org.example.Service",
+                None,
+                Some(String::from(":1.42")),
+            ))
+            .unwrap();
         let callback = MessageBuilder::new(MessageKind::MethodCall, 44, ByteOrder::Little)
             .path("/org/example/Service")
             .interface("org.example.Service")
@@ -1892,6 +1908,183 @@ mod tests {
             MessageKind::Signal
         );
         assert!(signal_processor.session.knows_peer(":1.42"));
+    }
+
+    #[tokio::test]
+    async fn inbound_rules_authorize_before_sender_alias_rewrite() {
+        let sender_source = "org.internal.Service";
+        let sender_visible = "org.public.Service";
+        let client_source = "org.internal.Client";
+        let client_visible = "org.public.Client";
+        let router = Router::new(
+            [String::from("backend")],
+            Some(String::from("backend")),
+            Vec::new(),
+            Vec::new(),
+            vec![
+                AliasSpec::new("backend", sender_source, sender_visible),
+                AliasSpec::new("backend", client_source, client_visible),
+            ],
+        )
+        .unwrap();
+        let owners = SharedOwnerTracker::new(32).unwrap();
+        let mut policy = Policy::new();
+        policy.add_callback_rule(
+            InboundRule::new(
+                NamePattern::new(NamePatternKind::Exact, sender_visible).unwrap(),
+                ClientDestinationSelector::WellKnown(
+                    NamePattern::new(NamePatternKind::Exact, client_visible).unwrap(),
+                ),
+                Some(PathPattern::new(PathPatternKind::Exact, "/org/example/Client").unwrap()),
+                "org.example.Client1",
+                "Notify",
+            )
+            .unwrap(),
+        );
+        policy.add_unicast_signal_rule(
+            InboundRule::new(
+                NamePattern::new(NamePatternKind::Exact, sender_visible).unwrap(),
+                ClientDestinationSelector::Unique,
+                None,
+                "org.example.Events1",
+                "Changed",
+            )
+            .unwrap(),
+        );
+        let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_host_process_id: Some(10),
+            client_namespace_process_id: Some(10),
+            backend: String::from("backend"),
+            policy,
+            maximum_pending: 8,
+            reply_timeout: Duration::from_secs(30),
+            maximum_names: 32,
+            router,
+            dynamic_policy: None,
+            session_id: 0,
+            logger: LogHandle::disabled("test"),
+            owners: owners.clone(),
+        })
+        .unwrap();
+        processor.client_unique_name = Some(String::from(":1.10"));
+        owners.begin_snapshot().unwrap();
+        owners
+            .apply_snapshot([
+                (sender_source.to_owned(), String::from(":1.42")),
+                (client_source.to_owned(), String::from(":1.10")),
+            ])
+            .unwrap();
+        let callback = MessageBuilder::new(MessageKind::MethodCall, 70, ByteOrder::Little)
+            .path("/org/example/Client")
+            .interface("org.example.Client1")
+            .member("Notify")
+            .sender(":1.42")
+            .destination(client_source)
+            .build()
+            .unwrap();
+        let signal = MessageBuilder::new(MessageKind::Signal, 71, ByteOrder::Little)
+            .path("/org/example/Events")
+            .interface("org.example.Events1")
+            .member("Changed")
+            .sender(":1.42")
+            .destination(":1.10")
+            .build()
+            .unwrap();
+        for (message, kind) in [
+            (callback, MessageKind::MethodCall),
+            (signal, MessageKind::Signal),
+        ] {
+            let output = processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    Frame::parse(message, 4096).unwrap(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(output.len(), 1);
+            let forwarded = Frame::parse(output[0].bytes().to_vec(), 4096).unwrap();
+            assert_eq!(forwarded.header().kind(), kind);
+            assert_eq!(forwarded.header().sender(), Some(sender_visible));
+        }
+
+        let callback = MessageBuilder::new(MessageKind::MethodCall, 74, ByteOrder::Little)
+            .path("/org/example/Client")
+            .interface("org.example.Client1")
+            .member("Notify")
+            .sender(":1.42")
+            .destination(client_source)
+            .build()
+            .unwrap();
+        let forwarded = processor
+            .process(
+                FrameDirection::BackendToClientAt(0),
+                Frame::parse(callback, 4096).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let forwarded = Frame::parse(forwarded[0].bytes().to_vec(), 4096).unwrap();
+        let client_reply = MessageBuilder::new(MessageKind::MethodReturn, 75, ByteOrder::Little)
+            .destination(sender_visible)
+            .reply_serial(forwarded.header().serial())
+            .build()
+            .unwrap();
+        let returned = processor
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(client_reply, 4096).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let returned = Frame::parse(returned[0].bytes().to_vec(), 4096).unwrap();
+        assert_eq!(returned.header().destination(), Some(":1.42"));
+        assert_eq!(returned.header().reply_serial(), Some(74));
+
+        let denied_callback = MessageBuilder::new(MessageKind::MethodCall, 72, ByteOrder::Little)
+            .path("/org/example/Client")
+            .interface("org.example.Client1")
+            .member("Other")
+            .sender(":1.42")
+            .destination(client_source)
+            .build()
+            .unwrap();
+        let denied = processor
+            .process(
+                FrameDirection::BackendToClientAt(0),
+                Frame::parse(denied_callback, 4096).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.len(), 1);
+        assert_eq!(
+            Frame::parse(denied[0].bytes().to_vec(), 4096)
+                .unwrap()
+                .header()
+                .kind(),
+            MessageKind::Error
+        );
+        let denied_signal = MessageBuilder::new(MessageKind::Signal, 73, ByteOrder::Little)
+            .path("/org/example/Events")
+            .interface("org.example.Events1")
+            .member("Other")
+            .sender(":1.42")
+            .destination(":1.10")
+            .build()
+            .unwrap();
+        assert!(
+            processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    Frame::parse(denied_signal, 4096).unwrap(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -2173,6 +2366,12 @@ mod tests {
     async fn peer_disconnect_releases_session_visibility() {
         let owners = SharedOwnerTracker::new(32).unwrap();
         let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.freedesktop.DBus").unwrap(),
+            )
+            .unwrap();
         policy.add_broadcast_rule(BroadcastRule::new(
             MessageRule::new(
                 NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
@@ -2637,10 +2836,7 @@ mod tests {
     async fn alias_management_rewrites_preserve_the_second_uint32_argument() {
         let mut policy = Policy::new();
         policy
-            .add_access(
-                AccessLevel::Own,
-                NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
-            )
+            .add_own(NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap())
             .unwrap();
         policy
             .add_access(
@@ -2829,6 +3025,12 @@ mod tests {
                 NamePattern::new(NamePatternKind::Exact, "org.public.Container").unwrap(),
             )
             .unwrap();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.freedesktop.DBus").unwrap(),
+            )
+            .unwrap();
         let router = Router::new(
             [String::from("host"), String::from("container")],
             Some(String::from("container")),
@@ -2856,6 +3058,14 @@ mod tests {
         })
         .unwrap();
         processor.client_unique_name = Some(String::from(":1.5"));
+        processor
+            .owner_tracker()
+            .observe_change(NameOwnerChange::new(
+                "org.example.Service",
+                None,
+                Some(String::from(":1.42")),
+            ))
+            .unwrap();
 
         let service_signal = MessageBuilder::new(MessageKind::Signal, 31, ByteOrder::Little)
             .path("/org/example/Object")
@@ -2905,7 +3115,7 @@ mod tests {
                 FrameTools::encode_body_strings(
                     &[
                         String::from("org.example.Service"),
-                        String::new(),
+                        String::from(":1.42"),
                         String::from(":1.22"),
                     ],
                     ByteOrder::Little,

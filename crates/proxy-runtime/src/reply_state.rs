@@ -24,6 +24,7 @@ pub struct AcceptedReply {
     pub client_serial: u32,
     pub kind: MessageKind,
     pub reply_sender_alias: Option<String>,
+    pub forward_reply_destination: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,6 +46,7 @@ pub struct ReplyExpectation {
     expected_sender: ExpectedSender,
     expected_destination: ExpectedDestination,
     reply_sender_alias: Option<String>,
+    forward_reply_destination: Option<String>,
     request_kind: MessageKind,
 }
 
@@ -60,8 +62,14 @@ impl ReplyExpectation {
             expected_sender,
             expected_destination,
             reply_sender_alias,
+            forward_reply_destination: None,
             request_kind: MessageKind::MethodCall,
         }
+    }
+
+    pub fn with_forward_reply_destination(mut self, destination: impl Into<String>) -> Self {
+        self.forward_reply_destination = Some(destination.into());
+        self
     }
 }
 
@@ -73,6 +81,7 @@ struct PendingReply {
     expected_sender: ExpectedSender,
     expected_destination: ExpectedDestination,
     reply_sender_alias: Option<String>,
+    forward_reply_destination: Option<String>,
     request_kind: MessageKind,
     deadline: Instant,
 }
@@ -128,6 +137,7 @@ impl ReplyState {
                 expected_sender: expectation.expected_sender,
                 expected_destination: expectation.expected_destination,
                 reply_sender_alias: expectation.reply_sender_alias,
+                forward_reply_destination: expectation.forward_reply_destination,
                 request_kind: expectation.request_kind,
                 deadline,
             },
@@ -199,6 +209,7 @@ impl ReplyState {
             return Err(ReplyStateError::UnexpectedDestination);
         }
         let reply_sender_alias = pending.reply_sender_alias.clone();
+        let forward_reply_destination = pending.forward_reply_destination.clone();
         self.pending.remove(&backend_serial);
         let client_serial = self
             .serials
@@ -208,6 +219,7 @@ impl ReplyState {
             client_serial,
             kind: header.kind(),
             reply_sender_alias,
+            forward_reply_destination,
         })
     }
 

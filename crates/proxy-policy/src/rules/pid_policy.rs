@@ -27,6 +27,16 @@ impl PidPolicyMatcher {
         for rule in policy.broadcast_rules() {
             Self::add_pid_selector(&mut patterns, rule.selector());
         }
+        for rule in policy
+            .callback_rules()
+            .iter()
+            .chain(policy.unicast_signal_rules())
+        {
+            Self::add_pid_selector(&mut patterns, rule.sender_selector());
+            if let Some(pattern) = rule.destination_selector().well_known_pattern() {
+                Self::add_pid_pattern(&mut patterns, pattern);
+            }
+        }
         patterns
     }
 

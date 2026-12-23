@@ -188,18 +188,18 @@ when rewriting match rules and owner/name information.
 
 ### Access and message rules
 
-Access levels are ordered `SEE < TALK < OWN`; matching grants accumulate and
-the highest applicable level wins. `SEE` makes a name visible and permits
-read-only name/owner queries, `TALK` also permits ordinary method calls and
-signals under the relevant message checks, and `OWN` permits ownership
-management. A session's own unique name is treated as owned. Access to a
-well-known name can contribute the corresponding level to its current unique
-owner. Policy selectors can also match any valid unique name directly. `SEE`
-selectors make those names visible, while `TALK` selectors grant broad method
-and signal access to all matching unique names. `OWN` remains limited to
-well-known names.
+`SEE` and `TALK` are ordinary access levels; `OWN` is stored separately.
+`SEE` makes a name visible and permits read-only name and owner queries,
+including `ListQueuedOwners`. `TALK` permits ordinary method calls and signals
+under the relevant message checks. `OWN` only permits matching `RequestName`
+and `ReleaseName` operations. It does not affect message access or name
+visibility. The client's own unique name and `org.freedesktop.DBus` can satisfy
+necessary `SEE` checks, but neither receives implicit `TALK`. Access to a
+well-known name can contribute the corresponding `SEE` or `TALK` level to its
+current unique owner. Policy selectors can also match any valid unique name
+directly.
 
-In access, call, and broadcast policy, a `pid_id` pattern grants access only
+In access, call, broadcast, callback, and unicast-signal policy, a `pid_id` pattern grants access only
 when the name PID is a positive canonical decimal number equal to the PID
 resolved for that name's owner. When the owner is the current client, the
 kernel-reported PID of the accepted client socket takes precedence over
@@ -233,6 +233,15 @@ selector may be a well-known pattern or the unique-name selector:
 - A broadcast rule matches the sender name and optional path, interface, and
   member, including when the sender has a unique name. The signal must also
   match a client's registered D-Bus match rule.
+- A callback rule matches a backend method call sent to this client. A
+  unicast-signal rule matches a backend signal with a destination. Each rule
+  requires sender and destination selectors, interface, and member; path is
+  optional. Every configured field must match. The two groups do not grant
+  access to each other's message types or to destination-less signals. A
+  well-known destination is checked against the client's visible name only
+  after the current backend confirms that its source name is owned by the
+  client. The `unique` destination selector matches only that backend's client
+  unique name.
 - Broad `TALK` access bypasses detailed call rules. A dynamic policy service is
   consulted only for detailed-rule calls when broad access did not already
   allow the call.
@@ -240,7 +249,8 @@ selector may be a well-known pattern or the unique-name selector:
 Bus-management traffic is handled separately from ordinary calls. The policy
 validates recognized calls such as `Hello`, `AddMatch`, `RemoveMatch`, name
 queries/listing, and ownership operations, including their signatures and
-required access level. Unknown or malformed management calls are denied.
+required access level. `ListQueuedOwners` requires `SEE`; `OWN` alone is not
+enough. Unknown or malformed management calls are denied.
 `Hello` is accepted once per session. Match subscriptions are parsed and
 tracked per session, capped at 512 entries, and `RemoveMatch` requires a
 matching registered rule. Hidden name queries may receive synthetic
@@ -253,9 +263,14 @@ The policy is applied in both directions. Client calls and unicast signals are
 routed and authorized before backend forwarding. Backend method calls and
 unicast signals may target the client's backend unique name or a well-known
 name that the current backend's owner tracker maps to that client. The target
-check is separate from the sender check: the sender must have at least `TALK`
-access, and `OWN` on the destination does not replace either check. Unknown or
-transferred ownership fails closed. Each backend uses its own owner tracker.
+check is separate from the sender check. Explicit `TALK` permits either type;
+otherwise the matching callback or unicast-signal rule must authorize it.
+Well-known owner checks and sender-name enumeration require a complete owner
+snapshot and fail closed while the snapshot is pending or has failed. Unique
+name comparisons do not require the owner table. Ownership transfers take
+effect immediately, and each backend uses its own owner tracker. Alias and
+PID checks use the source identity from that backend before the allowed
+message's sender is rewritten for the client.
 Broadcast backend signals must satisfy a client subscription and broad talk
 access or a configured broadcast rule. Replies are associated with pending
 requests and checked for backend, sender, destination, serial, and deadline

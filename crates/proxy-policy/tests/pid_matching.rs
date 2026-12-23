@@ -281,7 +281,7 @@ fn request_name_uses_the_authenticated_pid_without_an_owner_entry() {
     let name = "org.example.Worker-42-1";
     let pattern = NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap();
     let mut policy = Policy::new();
-    policy.add_access(AccessLevel::Own, pattern).unwrap();
+    policy.add_own(pattern).unwrap();
     let owners = OwnerTracker::new(8).unwrap();
     let context = client_context(&owners, Some(":1.5"), Some(42), None, None);
 
@@ -312,7 +312,7 @@ fn request_name_uses_the_authenticated_pid_without_an_owner_entry() {
 fn request_name_rejects_a_pid_mismatch_even_when_owner_state_disagrees() {
     let pattern = NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap();
     let mut policy = Policy::new();
-    policy.add_access(AccessLevel::Own, pattern).unwrap();
+    policy.add_own(pattern).unwrap();
     let unowned = OwnerTracker::new(8).unwrap();
     let mut pending = OwnerTracker::new(8).unwrap();
     pending.begin_snapshot().unwrap();
@@ -379,10 +379,7 @@ fn aliased_ownership_requests_match_the_visible_name_and_requester_pid() {
     .unwrap();
     let mut policy = Policy::new();
     policy
-        .add_access(
-            AccessLevel::Own,
-            NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
-        )
+        .add_own(NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap())
         .unwrap();
     let context = client_context_with_pids(
         &owners,
@@ -417,10 +414,7 @@ fn aliased_ownership_requests_match_the_visible_name_and_requester_pid() {
 fn ownership_requests_use_only_the_namespace_process_id() {
     let mut policy = Policy::new();
     policy
-        .add_access(
-            AccessLevel::Own,
-            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-        )
+        .add_own(NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap())
         .unwrap();
     let owners = OwnerTracker::new(8).unwrap();
     let context = client_context_with_pids(
@@ -509,10 +503,7 @@ fn general_owner_pid_matching_continues_to_use_the_host_process_id() {
 fn release_name_uses_requester_pid_and_its_single_string_signature() {
     let mut policy = Policy::new();
     policy
-        .add_access(
-            AccessLevel::Own,
-            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-        )
+        .add_own(NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap())
         .unwrap();
     let owners = OwnerTracker::new(8).unwrap();
     let context = client_context(&owners, Some(":1.5"), Some(42), None, None);
@@ -547,10 +538,7 @@ fn missing_or_zero_client_pid_denies_pid_id_but_keeps_exact_and_namespace_own_ru
     let name = "org.example.Worker-42-1";
     let mut pid_policy = Policy::new();
     pid_policy
-        .add_access(
-            AccessLevel::Own,
-            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-        )
+        .add_own(NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap())
         .unwrap();
 
     for client_process_id in [None, Some(0)] {
@@ -568,10 +556,7 @@ fn missing_or_zero_client_pid_denies_pid_id_but_keeps_exact_and_namespace_own_ru
 
     let mut exact_policy = Policy::new();
     exact_policy
-        .add_access(
-            AccessLevel::Own,
-            NamePattern::new(NamePatternKind::Exact, name).unwrap(),
-        )
+        .add_own(NamePattern::new(NamePatternKind::Exact, name).unwrap())
         .unwrap();
     assert!(matches!(
         authorize_ownership(
@@ -586,10 +571,7 @@ fn missing_or_zero_client_pid_denies_pid_id_but_keeps_exact_and_namespace_own_ru
 
     let mut namespace_policy = Policy::new();
     namespace_policy
-        .add_access(
-            AccessLevel::Own,
-            NamePattern::new(NamePatternKind::Namespace, "org.example").unwrap(),
-        )
+        .add_own(NamePattern::new(NamePatternKind::Namespace, "org.example").unwrap())
         .unwrap();
     assert!(matches!(
         authorize_ownership(
