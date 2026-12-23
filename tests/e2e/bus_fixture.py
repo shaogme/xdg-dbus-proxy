@@ -114,14 +114,14 @@ class Fixture(ServiceInterface):
         return value
 
 
-async def serve(address, name, label, ready_fd, control_name, pid_suffix, additional_names):
-    if pid_suffix:
-        name = f"{name}-{os.getpid()}"
+async def serve(address, name, label, ready_fd, control_name, pid_id, item_id, additional_names):
+    if pid_id:
+        name = f"{name}-{os.getpid()}-{item_id}"
     bus = await MessageBus(bus_address=address, negotiate_unix_fd=True).connect()
     await bus.request_name(name)
     for additional_name in additional_names:
-        if pid_suffix:
-            additional_name = f"{additional_name}-{os.getpid()}"
+        if pid_id:
+            additional_name = f"{additional_name}-{os.getpid()}-{item_id}"
         await bus.request_name(additional_name)
     if control_name:
         await bus.request_name(CONTROL_NAME)
@@ -138,7 +138,8 @@ def main():
     parser.add_argument("label")
     parser.add_argument("--ready-fd", type=int, required=True)
     parser.add_argument("--no-control-name", action="store_true")
-    parser.add_argument("--pid-suffix", action="store_true")
+    parser.add_argument("--pid-id", action="store_true")
+    parser.add_argument("--item-id", default="1")
     parser.add_argument("--additional-name", action="append", default=[])
     arguments = parser.parse_args()
     asyncio.run(
@@ -148,7 +149,8 @@ def main():
             arguments.label,
             arguments.ready_fd,
             not arguments.no_control_name,
-            arguments.pid_suffix,
+            arguments.pid_id,
+            arguments.item_id,
             arguments.additional_name,
         )
     )

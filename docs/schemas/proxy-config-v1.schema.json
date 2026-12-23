@@ -51,11 +51,11 @@
       "pattern": "^(/([A-Za-z0-9_]+(/[A-Za-z0-9_]+)*)?)$"
     },
     "namePattern": {
-      "description": "The pid_suffix kind is a name-shape match for routes and denies. In access, call, and broadcast policy, it authorizes only a positive canonical decimal suffix equal to the current owner's PID reported by the selected backend; unknown owner PID data does not match.",
+      "description": "The pid_id kind matches BASE-PID-ID with a canonical positive u32 PID and a nonempty ASCII decimal item ID. Routes and denies use the name shape without owner lookup. Access, call, and broadcast policy additionally require the PID to equal the current owner's PID reported by the selected backend; the item ID does not affect identity matching. Unknown owner PID data does not match. Migrate pid_suffix to pid_id; configuration version remains 1.",
       "type": "object",
       "required": ["kind", "base"],
       "properties": {
-        "kind": { "description": "pid_suffix policy rules require backend-confirmed owner PID identity; route and deny rules use the name shape for destination selection.", "enum": ["exact", "namespace", "pid_suffix"] },
+        "kind": { "description": "pid_id policy rules require backend-confirmed owner PID identity; route and deny rules use the BASE-PID-ID name shape for destination selection.", "enum": ["exact", "namespace", "pid_id"] },
         "base": { "$ref": "#/$defs/busName" }
       },
       "additionalProperties": false

@@ -64,7 +64,7 @@ enum ModeFile {
 enum NamePatternKindFile {
     Exact,
     Namespace,
-    PidSuffix,
+    PidId,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -671,7 +671,7 @@ fn convert_name_pattern(pattern: NamePatternFile) -> Result<NamePattern, String>
     let kind = match pattern.kind {
         NamePatternKindFile::Exact => NamePatternKind::Exact,
         NamePatternKindFile::Namespace => NamePatternKind::Namespace,
-        NamePatternKindFile::PidSuffix => NamePatternKind::PidSuffix,
+        NamePatternKindFile::PidId => NamePatternKind::PidId,
     };
     NamePattern::new(kind, pattern.base).map_err(|error| format!("invalid name pattern: {error:?}"))
 }
@@ -888,6 +888,18 @@ mod tests {
         assert_eq!(plan.proxies.len(), 1);
         assert!(!plan.proxies[0].filter);
         assert!(!plan.proxies[0].logging.has_events());
+    }
+
+    #[test]
+    fn version_one_accepts_pid_id_and_rejects_pid_suffix() {
+        let pid_id = FILTER_CONFIG.replace(
+            "\"kind\": \"exact\", \"base\": \"org.example.Visible\"",
+            "\"kind\": \"pid_id\", \"base\": \"org.example.Visible\"",
+        );
+        assert!(Config::parse(pid_id.as_bytes()).is_ok());
+
+        let pid_suffix = pid_id.replace("\"pid_id\"", "\"pid_suffix\"");
+        assert!(parse_error(&pid_suffix).contains("pid_suffix"));
     }
 
     #[test]

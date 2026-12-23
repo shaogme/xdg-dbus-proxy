@@ -601,12 +601,46 @@ mod tests {
 
     use super::{Application, MAX_ARGUMENT_FD_BYTES, MAX_ARGUMENT_FD_COUNT, Options, Request};
     use crate::logging::{LogCategory, LogFormat, LogLevel};
+    use proxy_policy::NamePatternKind;
 
     fn argument_reader(contents: &[u8]) -> UnixStream {
         let (reader, mut writer) = UnixStream::pair().unwrap();
         writer.write_all(contents).unwrap();
         drop(writer);
         reader
+    }
+
+    #[test]
+    fn accepts_pid_id_cli_patterns_and_rejects_pid_suffix_patterns() {
+        let request = Options::parse(
+            [
+                "unix:path=/run/a",
+                "/tmp/a.sock",
+                "--filter",
+                "--talk=org.example.Worker-*-*",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+        .unwrap();
+        let Request::Start(options) = request else {
+            panic!("expected proxy start request");
+        };
+        assert_eq!(options.proxies[0].talk[0].kind(), NamePatternKind::PidId);
+
+        assert!(
+            Options::parse(
+                [
+                    "unix:path=/run/a",
+                    "/tmp/a.sock",
+                    "--filter",
+                    "--talk=org.example.Worker-*",
+                ]
+                .map(OsString::from)
+                .to_vec(),
+            )
+            .is_err()
+        );
     }
 
     #[test]

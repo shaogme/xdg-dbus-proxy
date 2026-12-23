@@ -31,13 +31,13 @@ fn owners_with_process_id(name: &str, owner: &str, process_id: u32) -> OwnerTrac
 
 #[test]
 fn access_requires_the_current_owner_process_id_and_exact_rules_stay_independent() {
-    let service = "org.example.Worker-42";
+    let service = "org.example.Worker-42-0007";
     let owners = owners_with_process_id(service, ":1.9", 42);
     let wrong_owner = owners_with_process_id(service, ":1.9", 41);
     let mut policy = Policy::new(false);
     policy.add_access(
         AccessLevel::Talk,
-        NamePattern::new(NamePatternKind::PidSuffix, "org.example.Worker").unwrap(),
+        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
     );
 
     assert_eq!(
@@ -63,13 +63,13 @@ fn access_requires_the_current_owner_process_id_and_exact_rules_stay_independent
 
 #[test]
 fn call_body_and_unique_owner_inheritance_use_the_same_pid_check() {
-    let service = "org.example.Worker-42";
+    let service = "org.example.Worker-42-4294967296";
     let owners = owners_with_process_id(service, ":1.9", 42);
     let wrong_owner = owners_with_process_id(service, ":1.9", 41);
     let predicate =
         BodyPredicate::equals(0, 's', PredicateValue::String(String::from("approved"))).unwrap();
     let rule = MessageRule::new(
-        NamePattern::new(NamePatternKind::PidSuffix, "org.example.Worker").unwrap(),
+        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
         None,
         Some(String::from("org.example.Worker")),
         Some(String::from("Run")),
@@ -114,13 +114,13 @@ fn call_body_and_unique_owner_inheritance_use_the_same_pid_check() {
 
 #[test]
 fn broadcast_rules_check_the_sender_owner_process_id() {
-    let service = "org.example.Worker-42";
+    let service = "org.example.Worker-42-1";
     let owners = owners_with_process_id(service, ":1.9", 42);
     let wrong_owner = owners_with_process_id(service, ":1.9", 41);
     let mut policy = Policy::new(false);
     policy.add_broadcast_rule(BroadcastRule::new(
         MessageRule::new(
-            NamePattern::new(NamePatternKind::PidSuffix, "org.example.Worker").unwrap(),
+            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
             None,
             Some(String::from("org.example.Events")),
             Some(String::from("Changed")),
@@ -151,8 +151,8 @@ fn broadcast_rules_check_the_sender_owner_process_id() {
 
 #[test]
 fn aliases_use_the_pid_from_their_source_owner_on_the_target_backend() {
-    let source = "org.internal.Worker-42";
-    let visible = "org.public.Worker-42";
+    let source = "org.internal.Worker-42-1";
+    let visible = "org.public.Worker-42-0007";
     let owners = owners_with_process_id(source, ":1.9", 42);
     let router = Router::new(
         [String::from("host"), String::from("container")],
@@ -165,7 +165,7 @@ fn aliases_use_the_pid_from_their_source_owner_on_the_target_backend() {
     let mut policy = Policy::new(false);
     policy.add_access(
         AccessLevel::Talk,
-        NamePattern::new(NamePatternKind::PidSuffix, "org.public.Worker").unwrap(),
+        NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
     );
     let host_context = PolicyContext {
         owners: &owners,
@@ -183,6 +183,6 @@ fn aliases_use_the_pid_from_their_source_owner_on_the_target_backend() {
         Some(AccessLevel::Talk)
     );
     assert_eq!(policy.level_for(visible, container_context), None);
-    assert!(policy.requires_process_id_for_backend_name(source, &router, "host"));
-    assert!(!policy.requires_process_id_for_backend_name(source, &router, "container"));
+    assert!(policy.requires_pid_id_for_backend_name(source, &router, "host"));
+    assert!(!policy.requires_pid_id_for_backend_name(source, &router, "container"));
 }

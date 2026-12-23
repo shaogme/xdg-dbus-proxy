@@ -305,17 +305,17 @@ impl Policy {
         }
     }
 
-    pub fn pid_suffix_patterns(&self) -> Vec<NamePattern> {
-        PidPolicyMatcher::pid_suffix_patterns(self)
+    pub fn pid_id_patterns(&self) -> Vec<NamePattern> {
+        PidPolicyMatcher::pid_id_patterns(self)
     }
 
-    pub fn requires_process_id_for_backend_name(
+    pub fn requires_pid_id_for_backend_name(
         &self,
         name: &str,
         router: &Router,
         backend: &str,
     ) -> bool {
-        PidPolicyMatcher::requires_process_id_for_backend_name(self, name, router, backend)
+        PidPolicyMatcher::requires_pid_id_for_backend_name(self, name, router, backend)
     }
 
     pub fn level_for(&self, name: &str, context: PolicyContext<'_>) -> Option<AccessLevel> {

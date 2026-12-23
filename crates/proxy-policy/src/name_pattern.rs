@@ -4,7 +4,7 @@ use dbus_wire::Header;
 pub enum NamePatternKind {
     Exact,
     Namespace,
-    PidSuffix,
+    PidId,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -47,8 +47,8 @@ impl NamePattern {
         }
         let (kind, base) = if let Some(base) = value.strip_suffix(".*") {
             (NamePatternKind::Namespace, base)
-        } else if let Some(base) = value.strip_suffix("-*") {
-            (NamePatternKind::PidSuffix, base)
+        } else if let Some(base) = value.strip_suffix("-*-*") {
+            (NamePatternKind::PidId, base)
         } else {
             (NamePatternKind::Exact, value)
         };
@@ -75,40 +75,44 @@ impl NamePattern {
                         .strip_prefix(&self.base)
                         .is_some_and(|suffix| suffix.starts_with('.') && suffix.len() > 1)
             }
-            NamePatternKind::PidSuffix => name
-                .strip_prefix(&self.base)
-                .and_then(|suffix| suffix.strip_prefix('-'))
-                .is_some_and(|suffix| {
-                    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-                }),
+            NamePatternKind::PidId => self.parse_pid_id(name).is_some(),
         }
     }
 
     pub fn matches_identity(&self, name: &str, owner_pid: Option<u32>) -> bool {
-        if self.kind != NamePatternKind::PidSuffix {
+        if self.kind != NamePatternKind::PidId {
             return self.matches(name);
         }
         let Some(owner_pid) = owner_pid.filter(|pid| *pid > 0) else {
             return false;
         };
-        self.canonical_pid_suffix(name) == Some(owner_pid)
+        self.parse_pid_id(name)
+            .is_some_and(|(name_pid, _)| name_pid == owner_pid)
     }
 
-    pub fn has_canonical_pid_suffix(&self, name: &str) -> bool {
-        self.kind == NamePatternKind::PidSuffix && self.canonical_pid_suffix(name).is_some()
+    pub fn has_pid_id(&self, name: &str) -> bool {
+        self.parse_pid_id(name).is_some()
     }
 
-    fn canonical_pid_suffix(&self, name: &str) -> Option<u32> {
-        let suffix = name
-            .strip_prefix(&self.base)
-            .and_then(|suffix| suffix.strip_prefix('-'))?;
-        if suffix.is_empty()
-            || suffix.starts_with('0')
-            || !suffix.bytes().all(|byte| byte.is_ascii_digit())
+    fn parse_pid_id<'a>(&self, name: &'a str) -> Option<(u32, &'a str)> {
+        if self.kind != NamePatternKind::PidId || !valid_well_known_name(name) {
+            return None;
+        }
+        let suffix = name.strip_prefix(&self.base)?.strip_prefix('-')?;
+        let (pid, id) = suffix.split_once('-')?;
+        if pid.is_empty()
+            || pid.starts_with('0')
+            || !pid.bytes().all(|byte| byte.is_ascii_digit())
+            || id.is_empty()
+            || !id.bytes().all(|byte| byte.is_ascii_digit())
         {
             return None;
         }
-        suffix.parse::<u32>().ok()
+        if id.contains('-') {
+            return None;
+        }
+        let pid = pid.parse::<u32>().ok().filter(|pid| *pid > 0)?;
+        Some((pid, id))
     }
 
     pub fn overlaps(&self, other: &Self) -> bool {
@@ -118,16 +122,16 @@ impl NamePattern {
             (NamePatternKind::Namespace, NamePatternKind::Namespace) => {
                 self.matches(&other.base) || other.matches(&self.base)
             }
-            (NamePatternKind::PidSuffix, NamePatternKind::PidSuffix) => self.base == other.base,
-            (NamePatternKind::Namespace, NamePatternKind::PidSuffix)
-            | (NamePatternKind::PidSuffix, NamePatternKind::Namespace) => {
-                let (namespace, pid_suffix) = if self.kind == NamePatternKind::Namespace {
+            (NamePatternKind::PidId, NamePatternKind::PidId) => self.base == other.base,
+            (NamePatternKind::Namespace, NamePatternKind::PidId)
+            | (NamePatternKind::PidId, NamePatternKind::Namespace) => {
+                let (namespace, pid_id) = if self.kind == NamePatternKind::Namespace {
                     (self, other)
                 } else {
                     (other, self)
                 };
-                (namespace.base != pid_suffix.base && namespace.matches(&pid_suffix.base))
-                    || pid_suffix.matches(&namespace.base)
+                (namespace.base != pid_id.base && namespace.matches(&pid_id.base))
+                    || pid_id.matches(&namespace.base)
             }
         }
     }
@@ -135,7 +139,7 @@ impl NamePattern {
     pub fn specificity(&self) -> u8 {
         match self.kind {
             NamePatternKind::Exact => 3,
-            NamePatternKind::PidSuffix => 2,
+            NamePatternKind::PidId => 2,
             NamePatternKind::Namespace => 1,
         }
     }
@@ -199,18 +203,26 @@ mod tests {
     use super::{NamePattern, NamePatternError, NamePatternKind, PathPattern, PathPatternKind};
 
     #[test]
-    fn name_patterns_respect_component_boundaries_and_ascii_pid_suffixes() {
+    fn name_patterns_respect_component_boundaries_and_ascii_pid_ids() {
         let namespace = NamePattern::new(NamePatternKind::Namespace, "org.example").unwrap();
         assert!(namespace.matches("org.example"));
         assert!(namespace.matches("org.example.Service"));
         assert!(!namespace.matches("org.examples.Service"));
         assert!(!namespace.matches("org.example-1"));
 
-        let pid = NamePattern::new(NamePatternKind::PidSuffix, "org.example.Worker").unwrap();
-        assert!(pid.matches("org.example.Worker-4312"));
-        assert!(!pid.matches("org.example.Worker-4312x"));
-        assert!(!pid.matches("org.example.Worker-4312.extra"));
-        assert!(!pid.matches("org.example.Worker-٤٣١٢"));
+        let pid = NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap();
+        assert!(pid.matches("org.example.Worker-4312-7"));
+        assert!(!pid.matches("org.example.Worker-4312"));
+        assert!(!pid.matches("org.example.Worker-4312-7x"));
+        assert!(!pid.matches("org.example.Worker-4312-7.extra"));
+        assert!(!pid.matches("org.example.Worker-٤٣١٢-7"));
+        assert_eq!(
+            NamePattern::parse_cli("org.example.Worker-*-*")
+                .unwrap()
+                .kind(),
+            NamePatternKind::PidId
+        );
+        assert!(NamePattern::parse_cli("org.example.Worker-*").is_err());
     }
 
     #[test]
@@ -230,28 +242,36 @@ mod tests {
     }
 
     #[test]
-    fn pid_suffix_patterns_with_nested_decimal_bases_are_disjoint() {
-        let broad = NamePattern::new(NamePatternKind::PidSuffix, "org.example.Worker").unwrap();
-        let nested = NamePattern::new(NamePatternKind::PidSuffix, "org.example.Worker-1").unwrap();
+    fn pid_id_patterns_with_nested_decimal_bases_are_disjoint() {
+        let broad = NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap();
+        let nested = NamePattern::new(NamePatternKind::PidId, "org.example.Worker-1").unwrap();
 
-        assert!(broad.matches("org.example.Worker-1"));
-        assert!(nested.matches("org.example.Worker-1-2"));
-        assert!(!broad.matches("org.example.Worker-1-2"));
+        assert!(broad.matches("org.example.Worker-1-2"));
+        assert!(nested.matches("org.example.Worker-1-2-3"));
+        assert!(!broad.matches("org.example.Worker-1-2-3"));
         assert!(!broad.overlaps(&nested));
         assert!(!nested.overlaps(&broad));
     }
 
     #[test]
-    fn pid_suffix_identity_requires_canonical_positive_matching_pid() {
-        let pattern = NamePattern::new(NamePatternKind::PidSuffix, "org.example.Worker").unwrap();
-        assert!(pattern.matches_identity("org.example.Worker-42", Some(42)));
-        assert!(pattern.has_canonical_pid_suffix("org.example.Worker-42"));
-        assert!(!pattern.matches_identity("org.example.Worker-42", Some(41)));
-        assert!(!pattern.matches_identity("org.example.Worker-42", None));
-        assert!(!pattern.matches_identity("org.example.Worker-0", Some(0)));
-        assert!(!pattern.matches_identity("org.example.Worker-042", Some(42)));
-        assert!(!pattern.has_canonical_pid_suffix("org.example.Worker-042"));
-        assert!(!pattern.matches_identity("org.example.Worker-4294967296", Some(42)));
-        assert!(!pattern.matches_identity("org.example.Worker-٤٢", Some(42)));
+    fn pid_id_identity_uses_a_canonical_pid_and_opaque_decimal_id() {
+        let pattern = NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap();
+        assert!(pattern.matches_identity("org.example.Worker-42-1", Some(42)));
+        assert!(pattern.matches_identity("org.example.Worker-42-0", Some(42)));
+        assert!(pattern.matches_identity("org.example.Worker-42-0007", Some(42)));
+        assert!(pattern.matches_identity("org.example.Worker-42-4294967296", Some(42)));
+        assert!(pattern.has_pid_id("org.example.Worker-42-4294967296"));
+        assert!(!pattern.matches_identity("org.example.Worker-42-1", Some(41)));
+        assert!(!pattern.matches_identity("org.example.Worker-42-1", None));
+        assert!(!pattern.matches_identity("org.example.Worker-0-1", Some(0)));
+        assert!(!pattern.matches_identity("org.example.Worker-042-1", Some(42)));
+        assert!(!pattern.has_pid_id("org.example.Worker-042-1"));
+        assert!(!pattern.matches_identity("org.example.Worker-4294967296-1", Some(42)));
+        assert!(!pattern.matches_identity("org.example.Worker-٤٢-1", Some(42)));
+        assert!(!pattern.matches("org.example.Worker-42-٤٢"));
+        assert!(!pattern.matches("org.example.Worker-42"));
+        assert!(!pattern.matches("org.example.Worker-42-"));
+        assert!(!pattern.matches("org.example.Worker-42-one"));
+        assert!(!pattern.matches("org.example.Worker-42-1-extra"));
     }
 }

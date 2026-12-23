@@ -89,9 +89,10 @@ subscribes to `NameOwnerChanged`, obtains `ListNames` and resolves well-known
 owners, then reconciles owner changes observed during that snapshot. This
 closes the gap between listing names and subscribing to changes. Monitor setup
 uses the shared reply deadline and a failed required monitor is a runtime
-failure. For PID-suffix policy rules, monitors query the backend-reported PID
-only for matching names and alias sources. Queries are deduplicated and
-bounded; unknown, failed, or stale results never grant PID-based access.
+failure. For PID-ID policy rules, monitors query the backend-reported PID only
+for names with a valid `BASE-PID-ID` shape and their alias sources. Queries
+are deduplicated and bounded; unknown, failed, or stale results never grant
+PID-based access.
 
 Only after listeners and required monitors are ready does `--fd` receive its
 ready byte. The process then serves listeners and waits for `SIGINT`, `SIGTERM`,
@@ -174,10 +175,11 @@ unique names must resolve through the session's virtual unique-name map.
 Configured route patterns of equal specificity may not overlap, which keeps
 route selection deterministic. Namespace patterns respect component
 boundaries (`org.example` matches `org.example.Service`, not
-`org.examples.Service`); PID-suffix patterns match a base followed by a dash
-and decimal digits for route selection. Route and deny patterns use this name
-shape before a destination has an owner, so they can select an activation
-backend. They do not grant policy access.
+`org.examples.Service`); `pid_id` patterns match a base followed by exactly
+two decimal fields, `PID-ID`, for route selection. The PID must be a canonical
+positive `u32`; the item ID is a nonempty ASCII decimal string. Route and deny
+patterns use this name shape before a destination has an owner, so they can
+select an activation backend. They do not grant policy access.
 
 Aliases map one backend/source well-known name to one client-visible name.
 Visible names and backend/source pairs must be unique, alias names must be
@@ -194,13 +196,16 @@ management. A session's own unique name is treated as owned. Access to a
 well-known name can contribute the corresponding level to its current unique
 owner. `sloppy_names` grants `SEE` to unique names.
 
-In access, call, and broadcast policy, a PID-suffix pattern grants access only
-when the suffix is a positive canonical decimal number equal to the PID that
-the selected backend reports for the current owner unique name. A name with a
-matching shape but a different PID, or a name whose owner PID is not known,
-does not match. Alias rules use the client-visible name for suffix matching
-and the source owner's PID on that alias's backend. Exact and namespace rules
-remain independent of PID metadata.
+In access, call, and broadcast policy, a `pid_id` pattern grants access only
+when the name PID is a positive canonical decimal number equal to the PID that
+the selected backend reports for the current owner unique name. The item ID
+does not affect this comparison. A name with a matching shape but a different
+PID, or a name whose owner PID is not known, does not match. Alias rules use
+the client-visible name for shape matching and the source owner's PID on that
+alias's backend. Exact and namespace rules remain independent of PID metadata.
+
+Migrate CLI patterns from `BASE-*` to `BASE-*-*` and JSON pattern kinds from
+`pid_suffix` to `pid_id`. The JSON configuration version remains 1.
 
 Method-call rules and broadcast rules also make their matched well-known names
 visible at `TALK` level for name listing, while remaining narrow permissions:

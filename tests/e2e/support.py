@@ -149,7 +149,8 @@ class E2ECase(unittest.TestCase):
         name="org.example.Service",
         label="backend",
         control_name=True,
-        pid_suffix=False,
+        pid_id=False,
+        item_id="1",
         additional_names=(),
     ):
         self.stage = f"start-{name}-service"
@@ -165,8 +166,8 @@ class E2ECase(unittest.TestCase):
         ]
         if not control_name:
             arguments.append("--no-control-name")
-        if pid_suffix:
-            arguments.append("--pid-suffix")
+        if pid_id:
+            arguments.extend(["--pid-id", "--item-id", item_id])
         for additional_name in additional_names:
             arguments.extend(["--additional-name", additional_name])
         process = self.launch(

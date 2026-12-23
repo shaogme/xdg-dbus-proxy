@@ -77,14 +77,22 @@ handling.
 | --- | --- |
 | `org.example.Service` | Exactly that well-known name. |
 | `org.example.*` | The base name and names below its dotted namespace, such as `org.example.Service`. It does not match `org.examples.Service`. |
-| `org.example.Worker-*` | Names with the base followed by a hyphen and one or more decimal digits, such as `org.example.Worker-4312`. |
+| `org.example.Worker-*-*` | Names with exactly two decimal fields after the base, such as `org.example.Worker-4312-1`. |
 
-Route and deny rules use PID-suffixed names by this shape so routing can happen
-before a service starts. Access, call, and broadcast policy also require a
-positive canonical suffix equal to the current owner PID reported by the
-selected backend. Unknown or failed owner PID queries do not match. Exact and
-namespace policy rules do not depend on PID data. Aliases take the suffix from
-the client-visible name and the PID from the alias source owner.
+The PID must be a positive canonical ASCII decimal number that fits `u32`;
+zero, leading zeros, and overflow are invalid. The item ID must contain one or
+more ASCII decimal digits. It may have leading zeros and is not converted to an
+integer. Extra fields are invalid. Route and deny rules use this shape without
+querying an owner, so routing can happen before a service starts. Access, call,
+and broadcast rules additionally require the PID to equal the selected
+backend's reported PID for the current owner. Unknown or failed owner PID
+queries do not match. Exact and namespace policy rules do not depend on PID
+data. Aliases take the PID from the client-visible name and check it against
+the alias source owner's PID on that backend.
+
+The old CLI form `BASE-*` is rejected; use `BASE-*-*`. In JSON, change the
+name-pattern kind from `pid_suffix` to `pid_id` and keep top-level
+`"version": 1`.
 
 Patterns do not match unique names such as `:1.42`. `--sloppy-names` is the
 separate option for making all unique names visible.
@@ -240,18 +248,20 @@ Each route has a `name` pattern and a `backend` identifier:
 ]
 ```
 
-Name-pattern kinds are `exact`, `namespace`, and `pid_suffix`. Namespace
-patterns match the base and dotted descendants. PID-suffix patterns match the
-base followed by `-` and decimal digits when routing or denying by name shape.
-For policy rules, the suffix must be a positive canonical decimal PID equal to
-the current owner process PID reported by that backend's D-Bus daemon. Missing,
-failed, or stale owner PID data makes the PID-suffix rule fail closed. Exact
-and namespace policy patterns do not depend on PID data. Route patterns with equal
-specificity may not overlap. When patterns of different specificity match,
-the more specific pattern wins. Names that match `deny` are rejected before
-route selection. Calls with no destination use `default_backend`. In
-multi-backend filter mode, destination-less client signals are fanned out to
-all backends.
+Name-pattern kinds are `exact`, `namespace`, and `pid_id`. Namespace patterns
+match the base and dotted descendants. `pid_id` patterns match exactly
+`BASE-PID-ID`, with a canonical positive `u32` PID and a nonempty ASCII decimal
+ID. Route and deny patterns use this shape alone. For access, call, and
+broadcast rules, the PID must also equal the current owner's process PID
+reported by that backend's D-Bus daemon. The ID does not take part in owner
+identity checks. Missing, failed, or stale owner PID data makes the rule fail
+closed. Exact and namespace policy patterns do not depend on PID data. Route
+patterns with equal specificity may not overlap. When patterns of different
+specificity match, the more specific pattern wins. Names that match `deny` are
+rejected before route selection. Calls with no destination use
+`default_backend`. In multi-backend filter mode, destination-less client
+signals are fanned out to all backends. Migrate `BASE-*` to `BASE-*-*` and
+`pid_suffix` to `pid_id`; the JSON version remains 1.
 
 Aliases map a well-known name on one backend to another name visible to
 clients:

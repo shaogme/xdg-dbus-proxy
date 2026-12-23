@@ -126,10 +126,17 @@ Access grants accumulate, and the strongest matching grant wins:
 | `OWN` | Adds name ownership operations. |
 
 Name patterns can match one exact well-known name, a dotted namespace such as
-`org.example.*`, or a PID-suffixed name such as `org.example.Worker-*`.
-For access, call, and broadcast policy, the decimal suffix must be a canonical
-positive PID and must equal the backend bus's reported PID for the current
-owner. A missing or unknown owner PID does not satisfy a PID-suffix rule.
+`org.example.*`, or a PID-ID name such as `org.example.Worker-*-*`, which
+matches names like `org.example.Worker-4312-1`. Routing and deny rules use this
+name shape without querying an owner. PID must be a canonical positive ASCII
+decimal number that fits `u32`; ID must be a nonempty ASCII decimal string and
+may have leading zeros or exceed `u32`. Access, call, and broadcast rules
+also require the PID in the name to equal the selected backend's reported PID
+for the current owner. ID does not affect that identity check. Missing or
+unknown owner PID data fails closed.
+
+To migrate an old name pattern, change the CLI form `BASE-*` to `BASE-*-*` and
+the JSON kind `pid_suffix` to `pid_id`. The configuration version remains 1.
 `--call` and `--broadcast` add narrower rules. All fields present in one rule
 must match; repeated rules are alternatives. Broadcast rules also require the
 client to subscribe with a matching D-Bus `AddMatch` rule. `--sloppy-names`

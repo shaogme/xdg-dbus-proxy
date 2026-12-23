@@ -13,7 +13,7 @@ const BUS_PATH: &str = "/org/freedesktop/DBus";
 pub(super) struct PidPolicyMatcher;
 
 impl PidPolicyMatcher {
-    pub(super) fn pid_suffix_patterns(policy: &Policy) -> Vec<NamePattern> {
+    pub(super) fn pid_id_patterns(policy: &Policy) -> Vec<NamePattern> {
         let mut patterns = Vec::new();
         for pattern in policy.see.iter().chain(&policy.talk).chain(&policy.own) {
             Self::add_pid_pattern(&mut patterns, pattern);
@@ -27,19 +27,17 @@ impl PidPolicyMatcher {
         patterns
     }
 
-    pub(super) fn requires_process_id_for_backend_name(
+    pub(super) fn requires_pid_id_for_backend_name(
         policy: &Policy,
         name: &str,
         router: &Router,
         backend: &str,
     ) -> bool {
-        Self::pid_suffix_patterns(policy).iter().any(|pattern| {
-            pattern.has_canonical_pid_suffix(name)
+        Self::pid_id_patterns(policy).iter().any(|pattern| {
+            pattern.has_pid_id(name)
                 || router
                     .aliases_for_backend(backend)
-                    .any(|(visible, source)| {
-                        source == name && pattern.has_canonical_pid_suffix(visible)
-                    })
+                    .any(|(visible, source)| source == name && pattern.has_pid_id(visible))
         })
     }
 
@@ -141,7 +139,7 @@ impl PidPolicyMatcher {
     }
 
     fn add_pid_pattern(patterns: &mut Vec<NamePattern>, pattern: &NamePattern) {
-        if pattern.kind() == NamePatternKind::PidSuffix && !patterns.contains(pattern) {
+        if pattern.kind() == NamePatternKind::PidId && !patterns.contains(pattern) {
             patterns.push(pattern.clone());
         }
     }

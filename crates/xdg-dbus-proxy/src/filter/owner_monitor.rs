@@ -70,7 +70,7 @@ impl OwnerPidPolicy {
     }
 
     pub(crate) fn has_pid_patterns(&self) -> bool {
-        !self.policy.pid_suffix_patterns().is_empty()
+        !self.policy.pid_id_patterns().is_empty()
     }
 }
 
@@ -85,17 +85,14 @@ impl OwnerMonitor {
         let mut pid_patterns = Vec::new();
         let mut pid_alias_sources = HashSet::new();
         for requirement in options.pid_policies {
-            let patterns = requirement.policy.pid_suffix_patterns();
+            let patterns = requirement.policy.pid_id_patterns();
             for pattern in &patterns {
                 if !pid_patterns.contains(pattern) {
                     pid_patterns.push(pattern.clone());
                 }
             }
             for (visible, source) in requirement.router.aliases_for_backend(&requirement.backend) {
-                if patterns
-                    .iter()
-                    .any(|pattern| pattern.has_canonical_pid_suffix(visible))
-                {
+                if patterns.iter().any(|pattern| pattern.has_pid_id(visible)) {
                     pid_alias_sources.insert(source.to_owned());
                 }
             }
@@ -585,7 +582,7 @@ impl OwnerMonitor {
             || self
                 .pid_patterns
                 .iter()
-                .any(|pattern| pattern.has_canonical_pid_suffix(name))
+                .any(|pattern| pattern.has_pid_id(name))
     }
 
     fn build_call(serial: u32, member: &str, argument: Option<&str>) -> Result<Vec<u8>> {

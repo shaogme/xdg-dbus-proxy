@@ -72,11 +72,14 @@ Allow verified stale pathname socket removal for the preceding listener.
 Access levels accumulate and combine as OWN > TALK > SEE. A detailed call or
 broadcast rule permits a message only when every field present in that rule
 matches. Rules are independent, so repeating an option adds another candidate.
-For policy rules, a PID-suffixed name is allowed only when its positive,
-canonical decimal suffix equals the backend-reported process ID of its current
-owner. Unknown owner identity fails closed. Route and deny rules use the name
-shape alone so calls can be routed before a service starts; they do not grant
-access.
+The pid_id pattern matches BASE-PID-ID. PID is a positive canonical ASCII
+decimal number that fits u32; ID is one or more ASCII decimal digits and may
+have leading zeros. For access, call, and broadcast rules, PID must equal the
+backend-reported process ID of the current owner; ID does not affect identity
+matching. Unknown owner identity fails closed. Route and deny rules use the
+name shape alone so calls can be routed before a service starts; they do not
+grant access. Migrate CLI BASE-* patterns to BASE-*-* and JSON kind
+pid_suffix to pid_id. The configuration version remains 1.
 .PP
 Filter routes can use distinct physical backend addresses. The proxy merges
 visible bus names and maps unique names within each backend. AddMatch and

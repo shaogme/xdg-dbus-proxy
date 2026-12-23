@@ -276,11 +276,11 @@ mod tests {
             vec![
                 RouteRule::new(pattern(NamePatternKind::Namespace, "org.example"), "host"),
                 RouteRule::new(
-                    pattern(NamePatternKind::PidSuffix, "org.example.Worker"),
+                    pattern(NamePatternKind::PidId, "org.example.Worker"),
                     "container",
                 ),
                 RouteRule::new(
-                    pattern(NamePatternKind::Exact, "org.example.Worker-9"),
+                    pattern(NamePatternKind::Exact, "org.example.Worker-9-1"),
                     "host",
                 ),
             ],
@@ -290,14 +290,14 @@ mod tests {
         .expect("valid routes");
         assert_eq!(
             configured
-                .route(Some("org.example.Worker-9"))
+                .route(Some("org.example.Worker-9-1"))
                 .unwrap()
                 .backend,
             "host"
         );
         assert_eq!(
             configured
-                .route(Some("org.example.Worker-10"))
+                .route(Some("org.example.Worker-10-1"))
                 .unwrap()
                 .backend,
             "container"
@@ -375,16 +375,16 @@ mod tests {
     }
 
     #[test]
-    fn route_validation_accepts_disjoint_nested_pid_suffix_patterns() {
+    fn route_validation_accepts_disjoint_nested_pid_id_patterns() {
         let configured = router(
             None,
             vec![
                 RouteRule::new(
-                    pattern(NamePatternKind::PidSuffix, "org.example.Worker"),
+                    pattern(NamePatternKind::PidId, "org.example.Worker"),
                     "host",
                 ),
                 RouteRule::new(
-                    pattern(NamePatternKind::PidSuffix, "org.example.Worker-1"),
+                    pattern(NamePatternKind::PidId, "org.example.Worker-1"),
                     "container",
                 ),
             ],
@@ -395,14 +395,14 @@ mod tests {
         let configured = configured.expect("disjoint routes are valid");
         assert_eq!(
             configured
-                .route(Some("org.example.Worker-2"))
+                .route(Some("org.example.Worker-2-1"))
                 .unwrap()
                 .backend,
             "host"
         );
         assert_eq!(
             configured
-                .route(Some("org.example.Worker-1-2"))
+                .route(Some("org.example.Worker-1-2-3"))
                 .unwrap()
                 .backend,
             "container"

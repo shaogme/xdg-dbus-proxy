@@ -260,35 +260,45 @@ class RealBusTests(E2ECase):
 
         run_async(exercise())
 
-    def test_pid_suffix_policy_requires_the_backend_owner_process_id(self):
+    def test_pid_id_policy_requires_the_backend_owner_process_id(self):
         backend = self.start_bus()
         service = self.start_service(
             backend,
             "org.example.Worker",
             "matching-worker",
             control_name=False,
-            pid_suffix=True,
+            pid_id=True,
+            item_id="0007",
         )
-        matching_name = f"org.example.Worker-{service.pid}"
-        mismatched_name = f"org.example.Worker-{service.pid + 100000}"
+        matching_name = f"org.example.Worker-{service.pid}-0007"
+        mismatched_name = f"org.example.Worker-{service.pid + 100000}-1"
         self.start_service(backend, mismatched_name, "mismatched-worker", control_name=False)
-        self.start_service(
+        long_id_service = self.start_service(
             backend,
-            f"{matching_name}Extra",
-            "non-decimal-worker",
+            "org.example.Worker",
+            "long-id-worker",
             control_name=False,
+            pid_id=True,
+            item_id="4294967296",
         )
+        long_id_name = f"org.example.Worker-{long_id_service.pid}-4294967296"
         proxy, _process = self.start_proxy(
             [{"name": "backend", "address": backend}],
             self.basic_proxy(
-                "pid-suffix",
-                self.artifact_dir / "pid-suffix.sock",
+                "pid-id",
+                self.artifact_dir / "pid-id.sock",
                 "backend",
                 mode="filter",
                 policy={
-                    "talk": [
-                        {"kind": "pid_suffix", "base": "org.example.Worker"}
-                    ]
+                    "talk": [{"kind": "pid_id", "base": "org.example.Worker"}],
+                    "broadcasts": [
+                        {
+                            "name": {"kind": "pid_id", "base": "org.example.Worker"},
+                            "path": {"kind": "exact", "value": SERVICE_PATH},
+                            "interface": SERVICE_INTERFACE,
+                            "member": "Changed",
+                        }
+                    ],
                 },
             ),
         )
@@ -298,7 +308,46 @@ class RealBusTests(E2ECase):
             try:
                 allowed = await call(bus, matching_name, "Identify")
                 self.assertEqual(expect_method_return(allowed, "s"), ["matching-worker"])
-                for name in [mismatched_name, f"{matching_name}Extra", "org.example.Worker-0"]:
+                long_id_allowed = await call(bus, long_id_name, "Identify")
+                self.assertEqual(expect_method_return(long_id_allowed, "s"), ["long-id-worker"])
+
+                changed = asyncio.Queue()
+
+                def receive(message):
+                    if message.message_type is MessageType.SIGNAL and message.member == "Changed":
+                        changed.put_nowait(message.body[0])
+                    return False
+
+                bus.add_message_handler(receive)
+                expect_method_return(
+                    await timed_call(
+                        bus,
+                        Message(
+                            destination="org.freedesktop.DBus",
+                            path="/org/freedesktop/DBus",
+                            interface="org.freedesktop.DBus",
+                            member="AddMatch",
+                            signature="s",
+                            body=[
+                                "type='signal',interface='org.example.Fixture',member='Changed'"
+                            ],
+                        ),
+                    )
+                )
+                expect_method_return(await call(bus, matching_name, "Emit", "s", ["pid-id-signal"]))
+                self.assertEqual(await asyncio.wait_for(changed.get(), 2), "pid-id-signal")
+
+                invalid_names = [
+                    mismatched_name,
+                    f"org.example.Worker-{service.pid}",
+                    "org.example.Worker-042-1",
+                    "org.example.Worker-0-1",
+                    "org.example.Worker-4294967296-1",
+                    f"org.example.Worker-{service.pid}-",
+                    f"org.example.Worker-{service.pid}-one",
+                    f"org.example.Worker-{service.pid}-1-extra",
+                ]
+                for name in invalid_names:
                     denied = await call(bus, name, "Identify")
                     self.assertEqual(denied.message_type, MessageType.ERROR, name)
                     self.assertEqual(
@@ -311,20 +360,20 @@ class RealBusTests(E2ECase):
 
         run_async(exercise())
 
-    def test_pid_suffix_policy_resolves_alias_owner_on_its_backend(self):
+    def test_pid_id_policy_resolves_alias_owner_on_its_backend(self):
         backend = self.start_bus()
         service = self.start_service(
             backend,
             "org.internal.Worker",
             "aliased-worker",
             control_name=False,
-            pid_suffix=True,
+            pid_id=True,
         )
-        matching_source = f"org.internal.Worker-{service.pid}"
-        matching_visible = f"org.public.Worker-{service.pid}"
+        matching_source = f"org.internal.Worker-{service.pid}-1"
+        matching_visible = f"org.public.Worker-{service.pid}-0007"
         mismatched_pid = service.pid + 100000
-        mismatched_source = f"org.internal.Worker-{mismatched_pid}"
-        mismatched_visible = f"org.public.Worker-{mismatched_pid}"
+        mismatched_source = f"org.internal.Worker-{mismatched_pid}-1"
+        mismatched_visible = f"org.public.Worker-{mismatched_pid}-0007"
         self.start_service(backend, mismatched_source, "wrong-owner", control_name=False)
         proxy, _process = self.start_proxy(
             [{"name": "backend", "address": backend}],
@@ -336,7 +385,7 @@ class RealBusTests(E2ECase):
                     mode="filter",
                     policy={
                         "talk": [
-                            {"kind": "pid_suffix", "base": "org.public.Worker"}
+                            {"kind": "pid_id", "base": "org.public.Worker"}
                         ]
                     },
                 ),
@@ -368,21 +417,21 @@ class RealBusTests(E2ECase):
 
         run_async(exercise())
 
-    def test_pid_suffix_policy_checks_every_alias_for_unique_destinations(self):
+    def test_pid_id_policy_checks_every_alias_for_unique_destinations(self):
         backend = self.start_bus("pid-unique-alias")
         service = self.start_service(
             backend,
             "org.internal.First",
             "multi-alias-worker",
             control_name=False,
-            pid_suffix=True,
+            pid_id=True,
             additional_names=["org.internal.Second"],
         )
         pid = service.pid
-        first_source = f"org.internal.First-{pid}"
-        second_source = f"org.internal.Second-{pid}"
-        first_visible = f"org.public.First-{pid}"
-        second_visible = f"org.public.Second-{pid}"
+        first_source = f"org.internal.First-{pid}-1"
+        second_source = f"org.internal.Second-{pid}-1"
+        first_visible = f"org.public.First-{pid}-0007"
+        second_visible = f"org.public.Second-{pid}-0007"
         dynamic_path = self.artifact_dir / "pid-alias-dynamic-policy.sock"
         self.start_dynamic_policy(dynamic_path)
         proxy, _process = self.start_proxy(
@@ -397,7 +446,7 @@ class RealBusTests(E2ECase):
                         "calls": [
                             {
                                 "name": {
-                                    "kind": "pid_suffix",
+                                    "kind": "pid_id",
                                     "base": "org.public.Second",
                                 },
                                 "path": {"kind": "exact", "value": SERVICE_PATH},
@@ -467,16 +516,16 @@ class RealBusTests(E2ECase):
 
         run_async(exercise())
 
-    def test_pid_suffix_policy_collects_owner_pid_for_peer_authenticated_backend(self):
+    def test_pid_id_policy_collects_owner_pid_for_peer_authenticated_backend(self):
         backend = self.start_bus("pid-peer-auth")
         service = self.start_service(
             backend,
             "org.example.Worker",
             "peer-worker",
             control_name=False,
-            pid_suffix=True,
+            pid_id=True,
         )
-        name = f"org.example.Worker-{service.pid}"
+        name = f"org.example.Worker-{service.pid}-1"
         proxy, process = self.start_proxy(
             [{"name": "backend", "address": backend}],
             self.basic_proxy(
@@ -487,7 +536,7 @@ class RealBusTests(E2ECase):
                 auth_identity="peer",
                 policy={
                     "talk": [
-                        {"kind": "pid_suffix", "base": "org.example.Worker"}
+                        {"kind": "pid_id", "base": "org.example.Worker"}
                     ]
                 },
             ),
@@ -509,7 +558,7 @@ class RealBusTests(E2ECase):
 
         run_async(exercise())
 
-    def test_pid_suffix_policy_isolated_between_backends(self):
+    def test_pid_id_policy_isolated_between_backends(self):
         backend_a = self.start_bus("pid-backend-a")
         backend_b = self.start_bus("pid-backend-b")
         service_a = self.start_service(
@@ -517,18 +566,18 @@ class RealBusTests(E2ECase):
             "org.example.Worker",
             "backend-a-worker",
             control_name=False,
-            pid_suffix=True,
+            pid_id=True,
         )
         service_b = self.start_service(
             backend_b,
             "org.example.Worker",
             "backend-b-worker",
             control_name=False,
-            pid_suffix=True,
+            pid_id=True,
         )
-        name_a = f"org.example.Worker-{service_a.pid}"
-        name_b = f"org.example.Worker-{service_b.pid}"
-        mismatched_name = f"org.example.Worker-{service_a.pid + 100000}"
+        name_a = f"org.example.Worker-{service_a.pid}-1"
+        name_b = f"org.example.Worker-{service_b.pid}-1"
+        mismatched_name = f"org.example.Worker-{service_a.pid + 100000}-1"
         self.start_service(backend_b, mismatched_name, "wrong-backend-owner", control_name=False)
         routes = [
             {"name": {"kind": "exact", "base": name_a}, "backend": "a"},
@@ -540,7 +589,7 @@ class RealBusTests(E2ECase):
             self.artifact_dir / "pid-multi-backend.sock",
             "a",
             mode="filter",
-            policy={"talk": [{"kind": "pid_suffix", "base": "org.example.Worker"}]},
+            policy={"talk": [{"kind": "pid_id", "base": "org.example.Worker"}]},
         )
         proxy_config["routes"] = routes
         proxy, _process = self.start_proxy(
@@ -565,7 +614,7 @@ class RealBusTests(E2ECase):
 
         run_async(exercise())
 
-    def test_pid_suffix_owner_change_does_not_reuse_the_previous_owner_pid(self):
+    def test_pid_id_owner_change_does_not_reuse_the_previous_owner_pid(self):
         backend = self.start_bus("pid-owner-change")
         proxy, _process = self.start_proxy(
             [{"name": "backend", "address": backend}],
@@ -576,7 +625,7 @@ class RealBusTests(E2ECase):
                 mode="filter",
                 policy={
                     "talk": [
-                        {"kind": "pid_suffix", "base": "org.example.Worker"}
+                        {"kind": "pid_id", "base": "org.example.Worker"}
                     ]
                 },
             ),
@@ -585,9 +634,9 @@ class RealBusTests(E2ECase):
             backend,
             "org.example.Worker",
             "first-owner",
-            pid_suffix=True,
+            pid_id=True,
         )
-        service_name = f"org.example.Worker-{first_service.pid}"
+        service_name = f"org.example.Worker-{first_service.pid}-1"
 
         async def exercise():
             bus = await connect_bus(proxy)
@@ -1086,10 +1135,10 @@ class RealBusTests(E2ECase):
     def test_route_precedence_deny_and_missing_default_config_fail_closed(self):
         backend_a = self.start_bus("route-a")
         backend_b = self.start_bus("route-b")
-        self.start_service(backend_a, "org.example.Worker-42", "exact-route")
+        self.start_service(backend_a, "org.example.Worker-42-1", "exact-route")
         self.start_service(backend_a, "org.example.Namespace", "namespace-route")
         self.start_service(backend_a, "org.example.Routed", "explicit-route")
-        self.start_service(backend_b, "org.example.Worker-43", "pid-route")
+        self.start_service(backend_b, "org.example.Worker-43-1", "pid-route")
         self.start_service(backend_b, "org.other.Default", "default-route")
 
         proxy_config = {
@@ -1102,8 +1151,8 @@ class RealBusTests(E2ECase):
             "default_backend": "b",
             "routes": [
                 {"name": {"kind": "namespace", "base": "org.example"}, "backend": "a"},
-                {"name": {"kind": "pid_suffix", "base": "org.example.Worker"}, "backend": "b"},
-                {"name": {"kind": "exact", "base": "org.example.Worker-42"}, "backend": "a"},
+                {"name": {"kind": "pid_id", "base": "org.example.Worker"}, "backend": "b"},
+                {"name": {"kind": "exact", "base": "org.example.Worker-42-1"}, "backend": "a"},
             ],
             "deny": [{"kind": "exact", "base": "org.example.Blocked"}],
             "policy": {
@@ -1153,8 +1202,8 @@ class RealBusTests(E2ECase):
             bus = await connect_bus(precedence_proxy)
             try:
                 expected = {
-                    "org.example.Worker-42": "exact-route",
-                    "org.example.Worker-43": "pid-route",
+                    "org.example.Worker-42-1": "exact-route",
+                    "org.example.Worker-43-1": "pid-route",
                     "org.example.Namespace": "namespace-route",
                     "org.other.Default": "default-route",
                 }
