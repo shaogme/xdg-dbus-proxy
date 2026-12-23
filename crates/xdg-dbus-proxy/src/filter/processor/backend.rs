@@ -61,14 +61,10 @@ impl BackendFrameProcessor {
         match frame.header().kind() {
             MessageKind::MethodCall => {
                 let header = frame.header();
-                let destination_is_client = header.destination().is_some_and(|destination| {
-                    context.client_unique_name.as_deref() == Some(destination)
-                });
                 let allowed = {
                     let owners = context.owners.read();
                     context.policy.allows_backend_method_call(
                         header,
-                        destination_is_client,
                         PolicyContext {
                             owners: &owners,
                             client_unique_name: context.client_unique_name.as_deref(),
@@ -262,13 +258,8 @@ impl BackendFrameProcessor {
                         backend: Some(context.backend),
                     };
                     if header.destination().is_some() {
-                        let destination_is_client =
-                            header.destination().is_some_and(|destination| {
-                                context.client_unique_name.as_deref() == Some(destination)
-                            });
                         context.policy.allows_backend_unicast_signal(
                             header,
-                            destination_is_client,
                             policy_context,
                             context.session,
                         )

@@ -88,6 +88,14 @@ OWN, route, and deny rules accept only well-known patterns. Migrate the removed
 replaced by a {"kind":"unique"} entry in policy.see. TALK on :* grants broad
 access to all matching unique names.
 .PP
+Backend method calls and unicast signals may target the client's backend
+unique name or a well-known name currently owned by the client on that backend.
+The proxy checks target ownership separately from sender access. The sender
+must have at least TALK access; OWN on the destination does not authorize
+delivery. Unknown ownership or ownership by another client is denied. A sender
+with OWN meets the sender threshold because OWN is above TALK in the access
+ordering.
+.PP
 Filter routes can use distinct physical backend addresses. The proxy merges
 visible bus names and maps unique names within each backend. AddMatch and
 RemoveMatch are mirrored to every backend; destination-less client signals are

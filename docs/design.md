@@ -251,11 +251,15 @@ access-denied, invalid argument, and limit replies where appropriate.
 
 The policy is applied in both directions. Client calls and unicast signals are
 routed and authorized before backend forwarding. Backend method calls and
-unicast signals addressed to the current client are checked against their
-sender's visible access. Broadcast backend signals must satisfy a client
-subscription and broad talk access or a configured broadcast rule. Replies are
-associated with pending requests and checked for backend, sender, destination,
-serial, and deadline consistency before delivery.
+unicast signals may target the client's backend unique name or a well-known
+name that the current backend's owner tracker maps to that client. The target
+check is separate from the sender check: the sender must have at least `TALK`
+access, and `OWN` on the destination does not replace either check. Unknown or
+transferred ownership fails closed. Each backend uses its own owner tracker.
+Broadcast backend signals must satisfy a client subscription and broad talk
+access or a configured broadcast rule. Replies are associated with pending
+requests and checked for backend, sender, destination, serial, and deadline
+consistency before delivery.
 
 ### Multi-backend virtual bus
 

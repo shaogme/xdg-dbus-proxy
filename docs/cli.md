@@ -114,6 +114,14 @@ Access grants accumulate. The highest matching level wins, with
 * `TALK` permits ordinary method calls and signals, subject to message rules.
 * `OWN` also permits name ownership operations.
 
+Backend-initiated method calls and unicast signals can target the client's
+backend unique name or a well-known name currently owned by the client on that
+backend. The proxy checks target ownership separately from sender access: the
+sender still needs at least `TALK`, and `OWN` on the target does not authorize
+delivery. Unknown ownership or ownership by another client is denied. A sender
+with `OWN` meets the sender threshold because it is above `TALK` in the access
+ordering.
+
 Detailed call and broadcast rules grant narrower permissions. A rule's name
 and each configured method, path, interface, or member field must match.
 Repeating a rule option adds an alternative.

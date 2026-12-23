@@ -37,9 +37,9 @@ mod tests {
     use dbus_wire::{ByteOrder, Frame, MatchMessage, MatchRule, MessageBuilder, MessageKind};
 
     use crate::{
-        AccessLevel, BroadcastRule, MessageRule, NamePattern, NamePatternKind, OwnerTracker,
-        PathPattern, PathPatternKind, Policy, PolicyContext, PolicyError, PolicyNameSelector,
-        SessionPolicyState,
+        AccessLevel, BroadcastRule, MessageRule, NameOwnerChange, NamePattern, NamePatternKind,
+        OwnerTracker, PathPattern, PathPatternKind, Policy, PolicyContext, PolicyError,
+        PolicyNameSelector, SessionPolicyState,
     };
 
     const TEST_BUS_NAME: &str = "org.freedesktop.DBus";
@@ -52,6 +52,13 @@ mod tests {
             client_namespace_process_id: None,
             router: None,
             backend: None,
+        }
+    }
+
+    fn context_for_client<'a>(owners: &'a OwnerTracker) -> PolicyContext<'a> {
+        PolicyContext {
+            client_unique_name: Some(":1.10"),
+            ..context(owners)
         }
     }
 
@@ -270,7 +277,7 @@ mod tests {
     #[test]
     fn unique_see_and_talk_access_apply_before_peer_observation() {
         let owners = OwnerTracker::new(8).unwrap();
-        let context = context(&owners);
+        let client_context = context_for_client(&owners);
         let method = Frame::parse(
             MessageBuilder::new(MessageKind::MethodCall, 5, ByteOrder::Little)
                 .path("/org/example/Service")
@@ -303,14 +310,13 @@ mod tests {
 
         assert!(!session.knows_peer(":1.42"));
         assert_eq!(
-            see_policy.level_for_session(":1.42", context, &session),
+            see_policy.level_for_session(":1.42", client_context, &session),
             Some(AccessLevel::See)
         );
-        assert!(!see_policy.allows_backend_method_call(method.header(), true, context, &session,));
+        assert!(!see_policy.allows_backend_method_call(method.header(), client_context, &session));
         assert!(!see_policy.allows_backend_unicast_signal(
             signal.header(),
-            true,
-            context,
+            client_context,
             &session,
         ));
 
@@ -320,17 +326,248 @@ mod tests {
             .unwrap();
         assert!(!session.knows_peer(":1.42"));
         assert_eq!(
-            talk_policy.level_for_session(":1.42", context, &session),
+            talk_policy.level_for_session(":1.42", client_context, &session),
             Some(AccessLevel::Talk)
         );
-        assert!(talk_policy.allows_backend_method_call(method.header(), true, context, &session,));
+        assert!(talk_policy.allows_backend_method_call(method.header(), client_context, &session));
         assert!(talk_policy.allows_backend_unicast_signal(
             signal.header(),
-            true,
-            context,
+            client_context,
             &session,
         ));
         assert!(!session.knows_peer(":1.42"));
+    }
+
+    #[test]
+    fn backend_unicast_requires_current_client_ownership_and_sender_talk() {
+        let mut owners = OwnerTracker::new(8).unwrap();
+        owners.begin_snapshot().unwrap();
+        owners
+            .apply_snapshot([
+                (
+                    String::from("org.example.ClientService"),
+                    String::from(":1.10"),
+                ),
+                (
+                    String::from("org.example.OtherService"),
+                    String::from(":1.11"),
+                ),
+            ])
+            .unwrap();
+        let session = SessionPolicyState::default();
+        let method_for = |destination: &str, sender: &str| {
+            Frame::parse(
+                MessageBuilder::new(MessageKind::MethodCall, 40, ByteOrder::Little)
+                    .path("/org/example/Service")
+                    .interface("org.example.Service")
+                    .member("Callback")
+                    .sender(sender)
+                    .destination(destination)
+                    .build()
+                    .unwrap(),
+                1024,
+            )
+            .unwrap()
+        };
+        let signal_for = |destination: &str, sender: &str| {
+            Frame::parse(
+                MessageBuilder::new(MessageKind::Signal, 41, ByteOrder::Little)
+                    .path("/org/example/Events")
+                    .interface("org.example.Events")
+                    .member("Changed")
+                    .sender(sender)
+                    .destination(destination)
+                    .build()
+                    .unwrap(),
+                1024,
+            )
+            .unwrap()
+        };
+        let mut talk_policy = Policy::new();
+        talk_policy
+            .add_access(AccessLevel::Talk, PolicyNameSelector::Unique)
+            .unwrap();
+        let client_context = context_for_client(&owners);
+        let unique_method = method_for(":1.10", ":1.42");
+        let unique_signal = signal_for(":1.10", ":1.42");
+        let owned_method = method_for("org.example.ClientService", ":1.42");
+        let owned_signal = signal_for("org.example.ClientService", ":1.42");
+        assert!(talk_policy.allows_backend_method_call(
+            unique_method.header(),
+            client_context,
+            &session,
+        ));
+        assert!(talk_policy.allows_backend_unicast_signal(
+            unique_signal.header(),
+            client_context,
+            &session,
+        ));
+        assert!(talk_policy.allows_backend_method_call(
+            owned_method.header(),
+            client_context,
+            &session,
+        ));
+        assert!(talk_policy.allows_backend_unicast_signal(
+            owned_signal.header(),
+            client_context,
+            &session,
+        ));
+
+        let other_method = method_for("org.example.OtherService", ":1.42");
+        let other_signal = signal_for("org.example.OtherService", ":1.42");
+        let unknown_method = method_for("org.example.UnknownService", ":1.42");
+        let unknown_signal = signal_for("org.example.UnknownService", ":1.42");
+        assert!(!talk_policy.allows_backend_method_call(
+            other_method.header(),
+            client_context,
+            &session,
+        ));
+        assert!(!talk_policy.allows_backend_unicast_signal(
+            other_signal.header(),
+            client_context,
+            &session,
+        ));
+        assert!(!talk_policy.allows_backend_method_call(
+            unknown_method.header(),
+            client_context,
+            &session,
+        ));
+        assert!(!talk_policy.allows_backend_unicast_signal(
+            unknown_signal.header(),
+            client_context,
+            &session,
+        ));
+
+        let without_client = context(&owners);
+        assert!(!talk_policy.allows_backend_method_call(
+            owned_method.header(),
+            without_client,
+            &session,
+        ));
+        assert!(!talk_policy.allows_backend_unicast_signal(
+            owned_signal.header(),
+            without_client,
+            &session,
+        ));
+
+        let mut see_policy = Policy::new();
+        see_policy
+            .add_access(AccessLevel::See, PolicyNameSelector::Unique)
+            .unwrap();
+        assert!(!see_policy.allows_backend_method_call(
+            owned_method.header(),
+            client_context,
+            &session,
+        ));
+        assert!(!see_policy.allows_backend_unicast_signal(
+            owned_signal.header(),
+            client_context,
+            &session,
+        ));
+
+        let mut own_target_policy = Policy::new();
+        own_target_policy
+            .add_access(
+                AccessLevel::Own,
+                NamePattern::new(NamePatternKind::Exact, "org.example.ClientService").unwrap(),
+            )
+            .unwrap();
+        own_target_policy
+            .add_access(
+                AccessLevel::Own,
+                NamePattern::new(NamePatternKind::Exact, "org.example.OtherService").unwrap(),
+            )
+            .unwrap();
+        assert!(!own_target_policy.allows_backend_method_call(
+            owned_method.header(),
+            client_context,
+            &session,
+        ));
+        assert!(!own_target_policy.allows_backend_unicast_signal(
+            owned_signal.header(),
+            client_context,
+            &session,
+        ));
+        assert!(!own_target_policy.allows_backend_method_call(
+            other_method.header(),
+            client_context,
+            &session,
+        ));
+        assert!(!own_target_policy.allows_backend_unicast_signal(
+            other_signal.header(),
+            client_context,
+            &session,
+        ));
+
+        let mut own_sender_policy = Policy::new();
+        own_sender_policy
+            .add_access(
+                AccessLevel::Own,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+            )
+            .unwrap();
+        let own_sender_method = method_for("org.example.ClientService", "org.example.Service");
+        let own_sender_signal = signal_for("org.example.ClientService", "org.example.Service");
+        assert!(own_sender_policy.allows_backend_method_call(
+            own_sender_method.header(),
+            client_context,
+            &session,
+        ));
+        assert!(own_sender_policy.allows_backend_unicast_signal(
+            own_sender_signal.header(),
+            client_context,
+            &session,
+        ));
+        let own_sender_unique_method = method_for(":1.10", "org.example.Service");
+        let own_sender_unique_signal = signal_for(":1.10", "org.example.Service");
+        assert!(own_sender_policy.allows_backend_method_call(
+            own_sender_unique_method.header(),
+            client_context,
+            &session,
+        ));
+        assert!(own_sender_policy.allows_backend_unicast_signal(
+            own_sender_unique_signal.header(),
+            client_context,
+            &session,
+        ));
+        assert!(!own_sender_policy.allows_backend_method_call(
+            other_method.header(),
+            client_context,
+            &session,
+        ));
+        assert!(!own_sender_policy.allows_backend_unicast_signal(
+            other_signal.header(),
+            client_context,
+            &session,
+        ));
+
+        owners
+            .apply_change(NameOwnerChange::new(
+                "org.example.ClientService",
+                Some(String::from(":1.10")),
+                Some(String::from(":1.11")),
+            ))
+            .unwrap();
+        assert!(!talk_policy.allows_backend_method_call(
+            owned_method.header(),
+            context_for_client(&owners),
+            &session,
+        ));
+        assert!(!talk_policy.allows_backend_unicast_signal(
+            owned_signal.header(),
+            context_for_client(&owners),
+            &session,
+        ));
+        assert!(talk_policy.allows_backend_method_call(
+            unique_method.header(),
+            context_for_client(&owners),
+            &session,
+        ));
+        assert!(talk_policy.allows_backend_unicast_signal(
+            unique_signal.header(),
+            context_for_client(&owners),
+            &session,
+        ));
     }
 
     #[test]
@@ -429,7 +666,7 @@ mod tests {
         let session = SessionPolicyState::default();
 
         assert!(policy.allows_call(":1.42", outgoing.header(), context));
-        assert!(!policy.allows_backend_method_call(incoming.header(), true, context, &session,));
+        assert!(!policy.allows_backend_method_call(incoming.header(), context, &session));
     }
 
     #[test]

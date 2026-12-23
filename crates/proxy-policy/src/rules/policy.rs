@@ -191,13 +191,13 @@ impl Policy {
     pub fn allows_backend_method_call(
         &self,
         header: &Header,
-        destination_is_current_client: bool,
         context: PolicyContext<'_>,
         session: &SessionPolicyState,
     ) -> bool {
         header.kind() == MessageKind::MethodCall
-            && header.destination().is_some()
-            && destination_is_current_client
+            && header.destination().is_some_and(|destination| {
+                Self::backend_destination_is_current_client(destination, context)
+            })
             && header.sender().is_some_and(|sender| {
                 self.access_level_for_session(sender, context, session)
                     .is_some_and(|level| level >= AccessLevel::Talk)
@@ -207,17 +207,34 @@ impl Policy {
     pub fn allows_backend_unicast_signal(
         &self,
         header: &Header,
-        destination_is_current_client: bool,
         context: PolicyContext<'_>,
         session: &SessionPolicyState,
     ) -> bool {
         header.kind() == MessageKind::Signal
-            && header.destination().is_some()
-            && destination_is_current_client
+            && header.destination().is_some_and(|destination| {
+                Self::backend_destination_is_current_client(destination, context)
+            })
             && header.sender().is_some_and(|sender| {
                 self.access_level_for_session(sender, context, session)
                     .is_some_and(|level| level >= AccessLevel::Talk)
             })
+    }
+
+    fn backend_destination_is_current_client(
+        destination: &str,
+        context: PolicyContext<'_>,
+    ) -> bool {
+        let Some(client_unique_name) = context.client_unique_name else {
+            return false;
+        };
+        if !Header::is_valid_unique_name(client_unique_name) {
+            return false;
+        }
+        if destination == client_unique_name {
+            return true;
+        }
+        Header::is_valid_well_known_name(destination)
+            && context.owners.owner_of(destination) == Some(client_unique_name)
     }
 
     pub fn allows_broadcast_signal(

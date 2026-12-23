@@ -125,6 +125,14 @@ Access grants accumulate, and the strongest matching grant wins:
 | `TALK` | Adds ordinary calls and signals, subject to applicable message checks. |
 | `OWN` | Adds name ownership operations. |
 
+Backend-initiated method calls and unicast signals may target the client's
+backend unique name or a well-known name currently owned by that client on the
+same backend. The destination ownership check and sender access check are
+independent: the sender must have at least `TALK` access, while `OWN` on the
+destination does not authorize delivery. Unknown or transferred ownership is
+denied. A sender with `OWN` still meets the sender threshold because access
+levels are ordered.
+
 Name patterns can match one exact well-known name, a dotted namespace such as
 `org.example.*`, or a PID-ID name such as `org.example.Worker-*-*`, which
 matches names like `org.example.Worker-4312-1`. Routing and deny rules use this

@@ -1125,6 +1125,182 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn backend_callback_destinations_use_only_the_current_backend_owners() {
+        let mut multi = multi(Duration::from_secs(30));
+        let host_index = complete_hello(&mut multi).await;
+        let container_index = multi.backend_indexes["container"];
+        assert_eq!(
+            multi.processors[host_index].client_unique_name(),
+            Some(":1.20")
+        );
+        assert_eq!(
+            multi.processors[container_index].client_unique_name(),
+            Some(":1.51")
+        );
+        multi.processors[host_index]
+            .owner_tracker()
+            .observe_change(NameOwnerChange::new(
+                "org.example.ClientService",
+                None,
+                Some(String::from(":1.20")),
+            ))
+            .unwrap();
+        multi.processors[container_index]
+            .owner_tracker()
+            .observe_change(NameOwnerChange::new(
+                "org.example.ClientService",
+                None,
+                Some(String::from(":1.20")),
+            ))
+            .unwrap();
+        multi.processors[container_index]
+            .owner_tracker()
+            .observe_change(NameOwnerChange::new(
+                "org.example.ContainerService",
+                None,
+                Some(String::from(":1.51")),
+            ))
+            .unwrap();
+
+        let callback = |serial, destination| {
+            Frame::parse(
+                MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
+                    .path("/org/example/Service")
+                    .interface("org.example.Service")
+                    .member("Callback")
+                    .sender("org.example.Service")
+                    .destination(destination)
+                    .build()
+                    .unwrap(),
+                4096,
+            )
+            .unwrap()
+        };
+        let signal = |serial, destination| {
+            Frame::parse(
+                MessageBuilder::new(MessageKind::Signal, serial, ByteOrder::Little)
+                    .path("/org/example/Events")
+                    .interface("org.example.Events")
+                    .member("Changed")
+                    .sender("org.example.Service")
+                    .destination(destination)
+                    .build()
+                    .unwrap(),
+                4096,
+            )
+            .unwrap()
+        };
+
+        let host_call = multi
+            .process(
+                FrameDirection::BackendToClientAt(host_index),
+                callback(70, "org.example.ClientService"),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            host_call
+                .iter()
+                .any(|output| output.destination() == FrameDestination::Client)
+        );
+        let host_signal = multi
+            .process(
+                FrameDirection::BackendToClientAt(host_index),
+                signal(71, "org.example.ClientService"),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            host_signal
+                .iter()
+                .any(|output| output.destination() == FrameDestination::Client)
+        );
+
+        let container_call = multi
+            .process(
+                FrameDirection::BackendToClientAt(container_index),
+                callback(72, "org.example.ClientService"),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !container_call
+                .iter()
+                .any(|output| output.destination() == FrameDestination::Client)
+        );
+        let container_signal = multi
+            .process(
+                FrameDirection::BackendToClientAt(container_index),
+                signal(73, "org.example.ClientService"),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !container_signal
+                .iter()
+                .any(|output| output.destination() == FrameDestination::Client)
+        );
+
+        let container_owned_call = multi
+            .process(
+                FrameDirection::BackendToClientAt(container_index),
+                callback(74, "org.example.ContainerService"),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            container_owned_call
+                .iter()
+                .any(|output| output.destination() == FrameDestination::Client)
+        );
+        let container_owned_signal = multi
+            .process(
+                FrameDirection::BackendToClientAt(container_index),
+                signal(75, "org.example.ContainerService"),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            container_owned_signal
+                .iter()
+                .any(|output| output.destination() == FrameDestination::Client)
+        );
+
+        let cross_backend_call = multi
+            .process(
+                FrameDirection::BackendToClientAt(host_index),
+                callback(76, "org.example.ContainerService"),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !cross_backend_call
+                .iter()
+                .any(|output| output.destination() == FrameDestination::Client)
+        );
+        let cross_backend_signal = multi
+            .process(
+                FrameDirection::BackendToClientAt(host_index),
+                signal(77, "org.example.ContainerService"),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !cross_backend_signal
+                .iter()
+                .any(|output| output.destination() == FrameDestination::Client)
+        );
+    }
+
+    #[tokio::test]
     async fn hello_corrects_a_unique_name_mapped_before_its_reply_arrives() {
         let mut multi = multi(Duration::from_secs(30));
         let host_index = multi.backend_indexes["host"];

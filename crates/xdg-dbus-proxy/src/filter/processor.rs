@@ -1895,6 +1895,211 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn callbacks_to_client_owned_well_known_names_follow_backend_owners() {
+        let mut policy = Policy::new();
+        policy
+            .add_access(AccessLevel::Talk, PolicyNameSelector::Unique)
+            .unwrap();
+        let mut processor = processor_with_policy(policy);
+        processor.client_unique_name = Some(String::from(":1.10"));
+        processor.owners.begin_snapshot().unwrap();
+        processor
+            .owners
+            .apply_snapshot([
+                (
+                    String::from("org.example.ClientService"),
+                    String::from(":1.10"),
+                ),
+                (
+                    String::from("org.example.OtherService"),
+                    String::from(":1.11"),
+                ),
+            ])
+            .unwrap();
+
+        let callback_for = |serial, destination| {
+            Frame::parse(
+                MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
+                    .path("/org/example/Service")
+                    .interface("org.example.Service")
+                    .member("Callback")
+                    .sender(":1.42")
+                    .destination(destination)
+                    .build()
+                    .unwrap(),
+                1024,
+            )
+            .unwrap()
+        };
+        let signal_for = |serial, destination| {
+            Frame::parse(
+                MessageBuilder::new(MessageKind::Signal, serial, ByteOrder::Little)
+                    .path("/org/example/Events")
+                    .interface("org.example.Events")
+                    .member("Changed")
+                    .sender(":1.42")
+                    .destination(destination)
+                    .build()
+                    .unwrap(),
+                1024,
+            )
+            .unwrap()
+        };
+        let destination = "org.example.ClientService";
+        let allowed_call = processor
+            .process(
+                FrameDirection::BackendToClientAt(0),
+                callback_for(60, destination),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed_call.len(), 1);
+        assert_eq!(
+            Frame::parse(allowed_call[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .kind(),
+            MessageKind::MethodCall
+        );
+        let allowed_signal = processor
+            .process(
+                FrameDirection::BackendToClientAt(0),
+                signal_for(61, destination),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed_signal.len(), 1);
+        assert_eq!(
+            Frame::parse(allowed_signal[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .kind(),
+            MessageKind::Signal
+        );
+
+        let other_destination = "org.example.OtherService";
+        let denied_other_call = processor
+            .process(
+                FrameDirection::BackendToClientAt(0),
+                callback_for(62, other_destination),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_other_call.len(), 1);
+        assert_eq!(
+            Frame::parse(denied_other_call[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .kind(),
+            MessageKind::Error
+        );
+        assert!(
+            processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    signal_for(63, other_destination),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let unknown_destination = "org.example.UnknownService";
+        let denied_unknown_call = processor
+            .process(
+                FrameDirection::BackendToClientAt(0),
+                callback_for(64, unknown_destination),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_unknown_call.len(), 1);
+        assert_eq!(
+            Frame::parse(denied_unknown_call[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .kind(),
+            MessageKind::Error
+        );
+        assert!(
+            processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    signal_for(65, unknown_destination),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        processor
+            .owners
+            .observe_change(NameOwnerChange::new(
+                destination,
+                Some(String::from(":1.10")),
+                Some(String::from(":1.11")),
+            ))
+            .unwrap();
+        let transferred_call = processor
+            .process(
+                FrameDirection::BackendToClientAt(0),
+                callback_for(66, destination),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(transferred_call.len(), 1);
+        assert_eq!(
+            Frame::parse(transferred_call[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .kind(),
+            MessageKind::Error
+        );
+        assert!(
+            processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    signal_for(67, destination),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        assert_eq!(
+            processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    Frame::parse(backend_callback(68), 1024).unwrap(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    Frame::parse(backend_unicast_signal(69), 1024).unwrap(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn unique_broadcast_policy_keeps_match_and_message_constraints() {
         let mut policy = Policy::new();
         policy.add_broadcast_rule(BroadcastRule::new(
