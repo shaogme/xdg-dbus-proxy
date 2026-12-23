@@ -803,11 +803,13 @@ mod tests {
         owners: SharedOwnerTracker,
         reply_timeout: Duration,
     ) -> FilterProcessor {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+            )
+            .unwrap();
         FilterProcessor::new(FilterProcessorOptions {
             client_process_id: None,
             backend: backend.to_owned(),
@@ -831,9 +833,9 @@ mod tests {
         reply_timeout: Duration,
         name: NamePattern,
     ) -> FilterProcessor {
-        let mut policy = Policy::new(false);
-        policy.add_access(AccessLevel::Own, name.clone());
-        policy.add_access(AccessLevel::Talk, name);
+        let mut policy = Policy::new();
+        policy.add_access(AccessLevel::Own, name.clone()).unwrap();
+        policy.add_access(AccessLevel::Talk, name).unwrap();
         FilterProcessor::new(FilterProcessorOptions {
             client_process_id: None,
             backend: backend.to_owned(),
@@ -1318,11 +1320,13 @@ mod tests {
             ],
         )
         .unwrap();
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Own,
-            NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Own,
+                NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
+            )
+            .unwrap();
         let host_owners = SharedOwnerTracker::new(32).unwrap();
         let container_owners = SharedOwnerTracker::new(32).unwrap();
         let processors = ["host", "container"]
@@ -1404,8 +1408,8 @@ mod tests {
         .unwrap();
         let host_owners = SharedOwnerTracker::new(32).unwrap();
         let container_owners = SharedOwnerTracker::new(32).unwrap();
-        let mut policy = Policy::new(false);
-        policy.add_access(AccessLevel::See, service);
+        let mut policy = Policy::new();
+        policy.add_access(AccessLevel::See, service).unwrap();
         let processors = ["host", "container"]
             .into_iter()
             .map(|backend| {

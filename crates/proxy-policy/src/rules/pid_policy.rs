@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use dbus_wire::{Header, MessageKind};
 
-use crate::{NamePattern, NamePatternKind, Router};
+use crate::{NamePattern, NamePatternKind, PolicyNameSelector, Router};
 
 use super::{MessageRule, Policy, PolicyContext};
 
@@ -15,14 +15,17 @@ pub(super) struct PidPolicyMatcher;
 impl PidPolicyMatcher {
     pub(super) fn pid_id_patterns(policy: &Policy) -> Vec<NamePattern> {
         let mut patterns = Vec::new();
-        for pattern in policy.see.iter().chain(&policy.talk).chain(&policy.own) {
+        for selector in policy.see_selectors().iter().chain(policy.talk_selectors()) {
+            Self::add_pid_selector(&mut patterns, selector);
+        }
+        for pattern in policy.own_patterns() {
             Self::add_pid_pattern(&mut patterns, pattern);
         }
-        for rule in &policy.calls {
-            Self::add_pid_pattern(&mut patterns, &rule.name);
+        for rule in policy.call_rules() {
+            Self::add_pid_selector(&mut patterns, rule.selector());
         }
-        for rule in &policy.broadcasts {
-            Self::add_pid_pattern(&mut patterns, &rule.rule.name);
+        for rule in policy.broadcast_rules() {
+            Self::add_pid_selector(&mut patterns, rule.selector());
         }
         patterns
     }
@@ -80,7 +83,7 @@ impl PidPolicyMatcher {
             return Vec::new();
         }
         let mut candidates = policy
-            .calls
+            .call_rules()
             .iter()
             .filter(|rule| {
                 rule.matches_identity(
@@ -95,7 +98,7 @@ impl PidPolicyMatcher {
             .collect::<Vec<_>>();
         for owned_name in context.owners.names_owned_by(name) {
             let visible_name = Self::visible_name_for_source(owned_name, context);
-            candidates.extend(policy.calls.iter().filter(|rule| {
+            candidates.extend(policy.call_rules().iter().filter(|rule| {
                 rule.matches_identity(
                     visible_name,
                     header,
@@ -105,12 +108,12 @@ impl PidPolicyMatcher {
         }
         let mut matched = candidates
             .iter()
-            .filter(|rule| rule.arguments.is_empty())
+            .filter(|rule| !rule.has_arguments())
             .copied()
             .collect::<Vec<_>>();
         let candidates = candidates
             .into_iter()
-            .filter(|rule| !rule.arguments.is_empty())
+            .filter(|rule| rule.has_arguments())
             .collect::<Vec<_>>();
         if candidates.is_empty() {
             return matched;
@@ -164,6 +167,12 @@ impl PidPolicyMatcher {
     fn add_pid_pattern(patterns: &mut Vec<NamePattern>, pattern: &NamePattern) {
         if pattern.kind() == NamePatternKind::PidId && !patterns.contains(pattern) {
             patterns.push(pattern.clone());
+        }
+    }
+
+    fn add_pid_selector(patterns: &mut Vec<NamePattern>, selector: &PolicyNameSelector) {
+        if let Some(pattern) = selector.well_known_pattern() {
+            Self::add_pid_pattern(patterns, pattern);
         }
     }
 }

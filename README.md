@@ -139,8 +139,13 @@ To migrate an old name pattern, change the CLI form `BASE-*` to `BASE-*-*` and
 the JSON kind `pid_suffix` to `pid_id`. The configuration version remains 1.
 `--call` and `--broadcast` add narrower rules. All fields present in one rule
 must match; repeated rules are alternatives. Broadcast rules also require the
-client to subscribe with a matching D-Bus `AddMatch` rule. `--sloppy-names`
-makes unique names visible to the filtered client.
+client to subscribe with a matching D-Bus `AddMatch` rule. The policy selector
+`:*` matches valid unique names: `--see=:*` makes them visible, while
+`--talk=:*` grants broad TALK access to all of them. The latter should be used
+only when the configuration intends to allow ordinary calls and signals from
+every unique name. The removed `--sloppy-names` option suggests migrating to
+`--see=:*`; JSON configurations migrate `sloppy_names: true` to a
+`{ "kind": "unique" }` entry in `policy.see`. Configuration version remains 1.
 
 ## JSON configuration
 

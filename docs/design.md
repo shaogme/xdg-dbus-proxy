@@ -194,7 +194,10 @@ read-only name/owner queries, `TALK` also permits ordinary method calls and
 signals under the relevant message checks, and `OWN` permits ownership
 management. A session's own unique name is treated as owned. Access to a
 well-known name can contribute the corresponding level to its current unique
-owner. `sloppy_names` grants `SEE` to unique names.
+owner. Policy selectors can also match any valid unique name directly. `SEE`
+selectors make those names visible, while `TALK` selectors grant broad method
+and signal access to all matching unique names. `OWN` remains limited to
+well-known names.
 
 In access, call, and broadcast policy, a `pid_id` pattern grants access only
 when the name PID is a positive canonical decimal number equal to the PID
@@ -212,15 +215,19 @@ PID metadata.
 Migrate CLI patterns from `BASE-*` to `BASE-*-*` and JSON pattern kinds from
 `pid_suffix` to `pid_id`. The JSON configuration version remains 1.
 
-Method-call rules and broadcast rules also make their matched well-known names
-visible at `TALK` level for name listing, while remaining narrow permissions:
+Method-call rules and broadcast rules also make their matched names visible at
+`TALK` level for name listing, while remaining narrow permissions. Their name
+selector may be a well-known pattern or the unique-name selector:
 
 - A method-call rule matches the name, and any configured path, interface, and
   member. Optional body predicates compare selected basic-typed arguments by
-  index and signature using exact equality or an integer range. All predicates
-  in one rule must match. Multiple rules are alternatives.
+  index and signature using exact equality or an integer range. A unique-name
+  selector applies only to this client method-call rule path and does not
+  authorize backend-initiated calls. All predicates in one rule must match.
+  Multiple rules are alternatives.
 - A broadcast rule matches the sender name and optional path, interface, and
-  member. The signal must also match a client's registered D-Bus match rule.
+  member, including when the sender has a unique name. The signal must also
+  match a client's registered D-Bus match rule.
 - Broad `TALK` access bypasses detailed call rules. A dynamic policy service is
   consulted only for detailed-rule calls when broad access did not already
   allow the call.

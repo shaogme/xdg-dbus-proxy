@@ -1,4 +1,5 @@
 mod log_config;
+mod policy;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -13,10 +14,7 @@ use std::{
 
 use dbus_wire::MAX_MESSAGE_BYTES;
 use libc::{S_IFMT, S_IFSOCK, fstat, stat};
-use proxy_policy::{
-    AccessLevel, AliasSpec, BodyPredicate, BroadcastRule, MessageRule, NamePattern,
-    NamePatternKind, PathPattern, PathPatternKind, Policy, PredicateValue, RouteRule, Router,
-};
+use proxy_policy::{AliasSpec, NamePattern, NamePatternKind, RouteRule, Router};
 use proxy_runtime::DynamicPolicyConfig;
 use proxy_transport::{MAX_ANCILLARY_READ_BYTES, MAX_QUEUED_FDS};
 use serde::{
@@ -27,6 +25,7 @@ use serde_json::{Map, Number, Value, from_slice, from_value};
 
 use crate::runtime::{ListenerPlan, ProxyPlan, RunPlan, Runtime, RuntimeLimits};
 use log_config::LogFile;
+use policy::{PolicyConfig, PolicyFile};
 
 const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 
@@ -67,26 +66,12 @@ enum NamePatternKindFile {
     PidId,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum PathPatternKindFile {
-    Exact,
-    Namespace,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AliasFile {
     backend: String,
     source: String,
     visible: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RangeFile {
-    min: i128,
-    max: i128,
 }
 
 #[derive(Deserialize)]
@@ -128,67 +113,9 @@ struct NamePatternFile {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PathPatternFile {
-    kind: PathPatternKindFile,
-    value: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RouteFile {
     name: NamePatternFile,
     backend: String,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum BodyPredicateFile {
-    Equals {
-        index: u16,
-        signature: char,
-        equals: Value,
-    },
-    Range {
-        index: u16,
-        signature: char,
-        range: RangeFile,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CallRuleFile {
-    name: NamePatternFile,
-    path: Option<PathPatternFile>,
-    interface: Option<String>,
-    member: Option<String>,
-    return_signature: Option<String>,
-    #[serde(default)]
-    arguments: Vec<BodyPredicateFile>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BroadcastRuleFile {
-    name: NamePatternFile,
-    path: Option<PathPatternFile>,
-    interface: Option<String>,
-    member: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PolicyFile {
-    #[serde(default)]
-    see: Vec<NamePatternFile>,
-    #[serde(default)]
-    talk: Vec<NamePatternFile>,
-    #[serde(default)]
-    own: Vec<NamePatternFile>,
-    #[serde(default)]
-    calls: Vec<CallRuleFile>,
-    #[serde(default)]
-    broadcasts: Vec<BroadcastRuleFile>,
 }
 
 #[derive(Deserialize)]
@@ -208,8 +135,6 @@ struct ProxyFile {
     auth_identity: Option<String>,
     #[serde(default, deserialize_with = "log_config::LogFile::deserialize")]
     log: Option<LogFile>,
-    #[serde(default)]
-    sloppy_names: bool,
     dynamic_policy: Option<DynamicPolicyFile>,
 }
 
@@ -248,10 +173,28 @@ impl Config {
         let strict = from_slice::<StrictValue>(bytes)
             .map_err(|error| format!("invalid JSON configuration: {error}"))?;
         let value = strict.into_value();
+        reject_removed_sloppy_names(&value)?;
         let config = from_value::<ConfigFile>(value)
             .map_err(|error| format!("invalid configuration shape: {error}"))?;
         validate_config(config)
     }
+}
+
+fn reject_removed_sloppy_names(value: &Value) -> Result<(), String> {
+    let Some(proxies) = value.get("proxies").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    if proxies.iter().any(|proxy| {
+        proxy
+            .as_object()
+            .is_some_and(|fields| fields.contains_key("sloppy_names"))
+    }) {
+        return Err(
+            "sloppy_names was removed; migrate it to policy.see with {\"kind\":\"unique\"}"
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 impl<'de> Deserialize<'de> for StrictValue {
@@ -453,9 +396,9 @@ fn validate_config(config: ConfigFile) -> Result<RunPlan, String> {
         }
         let policy = proxy
             .policy
-            .map(|policy| convert_policy(policy, proxy.sloppy_names))
+            .map(PolicyConfig::convert)
             .transpose()?
-            .unwrap_or_else(|| Policy::new(proxy.sloppy_names));
+            .unwrap_or_default();
         let dynamic_policy = proxy
             .dynamic_policy
             .map(|dynamic| {
@@ -583,90 +526,6 @@ fn listener_socket_identity(descriptor: RawFd) -> Result<Option<(u64, u64)>, Str
     Ok(Some((status.st_dev as u64, status.st_ino as u64)))
 }
 
-fn convert_policy(policy: PolicyFile, sloppy_names: bool) -> Result<Policy, String> {
-    let mut result = Policy::new(sloppy_names);
-    for pattern in policy.see {
-        result.add_access(AccessLevel::See, convert_name_pattern(pattern)?);
-    }
-    for pattern in policy.talk {
-        result.add_access(AccessLevel::Talk, convert_name_pattern(pattern)?);
-    }
-    for pattern in policy.own {
-        result.add_access(AccessLevel::Own, convert_name_pattern(pattern)?);
-    }
-    for call in policy.calls {
-        result.add_call_rule(convert_call_rule(call)?);
-    }
-    for broadcast in policy.broadcasts {
-        let rule = MessageRule::new(
-            convert_name_pattern(broadcast.name)?,
-            broadcast.path.map(convert_path_pattern).transpose()?,
-            broadcast.interface,
-            broadcast.member,
-        )
-        .map_err(|error| format!("invalid broadcast rule: {error:?}"))?;
-        result.add_broadcast_rule(BroadcastRule::new(rule));
-    }
-    Ok(result)
-}
-
-fn convert_call_rule(call: CallRuleFile) -> Result<MessageRule, String> {
-    let rule = MessageRule::new(
-        convert_name_pattern(call.name)?,
-        call.path.map(convert_path_pattern).transpose()?,
-        call.interface,
-        call.member,
-    )
-    .map_err(|error| format!("invalid call rule: {error:?}"))?;
-    let arguments = call
-        .arguments
-        .into_iter()
-        .map(convert_body_predicate)
-        .collect::<Result<Vec<_>, _>>()?;
-    rule.with_arguments(arguments, call.return_signature)
-        .map_err(|error| format!("invalid call rule: {error:?}"))
-}
-
-fn convert_body_predicate(predicate: BodyPredicateFile) -> Result<BodyPredicate, String> {
-    match predicate {
-        BodyPredicateFile::Equals {
-            index,
-            signature,
-            equals,
-        } => {
-            let index = convert_body_predicate_index(index)?;
-            let value = match (signature, equals) {
-                ('s' | 'o' | 'g', Value::String(value)) => PredicateValue::String(value),
-                ('b', Value::Bool(value)) => PredicateValue::Boolean(value),
-                ('y' | 'n' | 'q' | 'i' | 'u' | 'x' | 't', Value::Number(value)) => {
-                    let integer = number_to_i128(&value)
-                        .ok_or_else(|| "body predicate integer is out of range".to_owned())?;
-                    PredicateValue::Integer(integer)
-                }
-                _ => return Err("body predicate value does not match its signature".to_owned()),
-            };
-            BodyPredicate::equals(index, signature, value)
-                .map_err(|error| format!("invalid body predicate: {error:?}"))
-        }
-        BodyPredicateFile::Range {
-            index,
-            signature,
-            range,
-        } => {
-            let index = convert_body_predicate_index(index)?;
-            BodyPredicate::range(index, signature, range.min, range.max)
-                .map_err(|error| format!("invalid body predicate range: {error:?}"))
-        }
-    }
-}
-
-fn convert_body_predicate_index(index: u16) -> Result<u8, String> {
-    if index > 254 {
-        return Err("body predicate index must be between 0 and 254".to_owned());
-    }
-    u8::try_from(index).map_err(|_| "body predicate index must be between 0 and 254".to_owned())
-}
-
 fn convert_name_pattern(pattern: NamePatternFile) -> Result<NamePattern, String> {
     let kind = match pattern.kind {
         NamePatternKindFile::Exact => NamePatternKind::Exact,
@@ -674,15 +533,6 @@ fn convert_name_pattern(pattern: NamePatternFile) -> Result<NamePattern, String>
         NamePatternKindFile::PidId => NamePatternKind::PidId,
     };
     NamePattern::new(kind, pattern.base).map_err(|error| format!("invalid name pattern: {error:?}"))
-}
-
-fn convert_path_pattern(pattern: PathPatternFile) -> Result<PathPattern, String> {
-    let kind = match pattern.kind {
-        PathPatternKindFile::Exact => PathPatternKind::Exact,
-        PathPatternKindFile::Namespace => PathPatternKind::Namespace,
-    };
-    PathPattern::new(kind, pattern.value)
-        .map_err(|error| format!("invalid path pattern: {error:?}"))
 }
 
 fn parse_limits(limits: LimitsFile) -> Result<(RuntimeLimits, Option<usize>), String> {
@@ -826,13 +676,6 @@ fn positive_u64(value: u64, name: &str) -> Result<u64, String> {
     }
 }
 
-fn number_to_i128(value: &Number) -> Option<i128> {
-    value
-        .as_i64()
-        .map(i128::from)
-        .or_else(|| value.as_u64().map(i128::from))
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -900,6 +743,54 @@ mod tests {
 
         let pid_suffix = pid_id.replace("\"pid_id\"", "\"pid_suffix\"");
         assert!(parse_error(&pid_suffix).contains("pid_suffix"));
+    }
+
+    #[test]
+    fn version_one_accepts_unique_selectors_for_policy_rules() {
+        let unique = FILTER_CONFIG.replace(
+            "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
+            "\"policy\": {\"see\": [{\"kind\": \"unique\"}], \"talk\": [{\"kind\": \"unique\"}], \"calls\": [{\"name\": {\"kind\": \"unique\"}, \"member\": \"Ping\"}], \"broadcasts\": [{\"name\": {\"kind\": \"unique\"}, \"member\": \"Changed\"}]}",
+        );
+
+        assert!(Config::parse(unique.as_bytes()).is_ok());
+        assert!(
+            parse_error(&unique.replace("\"kind\": \"unique\"", "\"kind\": \"any\""))
+                .contains("any")
+        );
+    }
+
+    #[test]
+    fn rejects_unique_selectors_for_own_routes_and_denies() {
+        let own = FILTER_CONFIG.replace(
+            "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
+            "\"policy\": {\"own\": [{\"kind\": \"unique\"}]}",
+        );
+        assert!(parse_error(&own).contains("unique"));
+
+        let route = FILTER_CONFIG.replace(
+            "\"default_backend\": \"host\",",
+            "\"default_backend\": \"host\", \"routes\": [{\"name\": {\"kind\": \"unique\"}, \"backend\": \"host\"}],",
+        );
+        assert!(parse_error(&route).contains("unique"));
+
+        let deny = FILTER_CONFIG.replace(
+            "\"default_backend\": \"host\",",
+            "\"default_backend\": \"host\", \"deny\": [{\"kind\": \"unique\"}],",
+        );
+        assert!(parse_error(&deny).contains("unique"));
+    }
+
+    #[test]
+    fn removed_sloppy_names_field_has_a_unique_selector_migration_hint() {
+        let config = FILTER_CONFIG.replace(
+            "\"default_backend\": \"host\",",
+            "\"default_backend\": \"host\", \"sloppy_names\": true,",
+        );
+
+        let error = parse_error(&config);
+        assert!(error.contains("sloppy_names was removed"));
+        assert!(error.contains("policy.see"));
+        assert!(error.contains("unique"));
     }
 
     #[test]

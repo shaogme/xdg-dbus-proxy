@@ -60,6 +60,18 @@
       },
       "additionalProperties": false
     },
+    "policyNameSelector": {
+      "description": "Well-known name patterns retain their exact, namespace, and PID-ID behavior. The unique selector matches any valid backend D-Bus unique name. TALK on unique names grants broad TALK access. This selector is only for see, talk, calls, and broadcasts; own, routes, and denies use namePattern.",
+      "oneOf": [
+        { "$ref": "#/$defs/namePattern" },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "const": "unique" } },
+          "additionalProperties": false
+        }
+      ]
+    },
     "pathPattern": {
       "type": "object",
       "required": ["kind", "value"],
@@ -114,7 +126,7 @@
       "type": "object",
       "required": ["name"],
       "properties": {
-        "name": { "$ref": "#/$defs/namePattern" },
+        "name": { "$ref": "#/$defs/policyNameSelector" },
         "path": { "$ref": "#/$defs/pathPattern" },
         "interface": { "$ref": "#/$defs/interfaceName" },
         "member": { "$ref": "#/$defs/memberName" },
@@ -130,7 +142,7 @@
       "type": "object",
       "required": ["name"],
       "properties": {
-        "name": { "$ref": "#/$defs/namePattern" },
+        "name": { "$ref": "#/$defs/policyNameSelector" },
         "path": { "$ref": "#/$defs/pathPattern" },
         "interface": { "$ref": "#/$defs/interfaceName" },
         "member": { "$ref": "#/$defs/memberName" }
@@ -172,8 +184,8 @@
     "policy": {
       "type": "object",
       "properties": {
-        "see": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
-        "talk": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
+        "see": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
+        "talk": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
         "own": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
         "calls": { "type": "array", "items": { "$ref": "#/$defs/callRule" } },
         "broadcasts": { "type": "array", "items": { "$ref": "#/$defs/broadcastRule" } }
@@ -248,7 +260,6 @@
         "policy": { "$ref": "#/$defs/policy" },
         "auth_identity": { "enum": ["proxy", "peer"] },
         "log": { "$ref": "#/$defs/logConfig" },
-        "sloppy_names": { "type": "boolean" },
         "dynamic_policy": { "$ref": "#/$defs/dynamicPolicy" }
       },
       "allOf": [

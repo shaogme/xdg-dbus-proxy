@@ -815,8 +815,8 @@ mod tests {
     use dbus_wire::{BodyValue, ByteOrder, Frame, MatchRule, MessageBuilder, MessageKind};
     use proxy_policy::{
         AccessLevel, AliasSpec, BroadcastRule, BusManagementCall, ManagementDecision, MessageRule,
-        NameOwnerChange, NamePattern, NamePatternKind, Policy, PolicyContext, RouteRule, Router,
-        SharedOwnerTracker,
+        NameOwnerChange, NamePattern, NamePatternKind, PathPattern, PathPatternKind, Policy,
+        PolicyContext, PolicyNameSelector, RouteRule, Router, SharedOwnerTracker,
     };
     use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor};
 
@@ -895,11 +895,13 @@ mod tests {
     }
 
     fn processor_with_talk() -> FilterProcessor {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+            )
+            .unwrap();
         FilterProcessor::new(FilterProcessorOptions {
             client_process_id: None,
             backend: String::from("backend"),
@@ -916,12 +918,51 @@ mod tests {
         .unwrap()
     }
 
+    fn processor_with_policy(policy: Policy) -> FilterProcessor {
+        FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
+            backend: String::from("backend"),
+            policy,
+            maximum_pending: 8,
+            reply_timeout: Duration::from_secs(30),
+            maximum_names: 32,
+            router: default_router(),
+            dynamic_policy: None,
+            session_id: 0,
+            logger: LogHandle::disabled("test"),
+            owners: SharedOwnerTracker::new(32).unwrap(),
+        })
+        .unwrap()
+    }
+
+    fn backend_callback(serial: u32) -> Vec<u8> {
+        MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
+            .path("/org/example/Service")
+            .interface("org.example.Service")
+            .member("Callback")
+            .sender(":1.42")
+            .destination(":1.10")
+            .build()
+            .unwrap()
+    }
+
+    fn backend_unicast_signal(serial: u32) -> Vec<u8> {
+        MessageBuilder::new(MessageKind::Signal, serial, ByteOrder::Little)
+            .path("/org/example/Events")
+            .interface("org.example.Events")
+            .member("Changed")
+            .sender(":1.42")
+            .destination(":1.10")
+            .build()
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn owner_snapshot_reuses_the_deadline_started_by_hello() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_process_id: None,
             backend: String::from("backend"),
-            policy: Policy::new(false),
+            policy: Policy::new(),
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(1),
             maximum_names: 32,
@@ -1074,7 +1115,7 @@ mod tests {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_process_id: None,
             backend: String::from("backend"),
-            policy: Policy::new(false),
+            policy: Policy::new(),
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
@@ -1113,11 +1154,13 @@ mod tests {
             if pending {
                 owners.begin_snapshot().unwrap();
             }
-            let mut policy = Policy::new(false);
-            policy.add_access(
-                AccessLevel::Own,
-                NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-            );
+            let mut policy = Policy::new();
+            policy
+                .add_access(
+                    AccessLevel::Own,
+                    NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+                )
+                .unwrap();
             let mut processor = FilterProcessor::new(FilterProcessorOptions {
                 client_process_id: Some(42),
                 backend: String::from("backend"),
@@ -1151,11 +1194,13 @@ mod tests {
 
     #[tokio::test]
     async fn release_name_uses_the_requester_pid_and_standard_signature() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Own,
-            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Own,
+                NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+            )
+            .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_process_id: Some(42),
             backend: String::from("backend"),
@@ -1196,11 +1241,13 @@ mod tests {
 
     #[tokio::test]
     async fn pending_reply_limit_returns_limits_exceeded_and_keeps_session_usable() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+            )
+            .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_process_id: None,
             backend: String::from("backend"),
@@ -1277,11 +1324,13 @@ mod tests {
 
     #[tokio::test]
     async fn backend_call_reply_limit_returns_limits_exceeded_to_backend() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+            )
+            .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_process_id: None,
             backend: String::from("backend"),
@@ -1337,11 +1386,13 @@ mod tests {
 
     #[tokio::test]
     async fn forwards_destinationless_calls_to_the_default_backend() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, FilterProcessor::bus_name()).unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, FilterProcessor::bus_name()).unwrap(),
+            )
+            .unwrap();
         let router = Router::new(
             [String::from("backend"), String::from("other")],
             Some(String::from("backend")),
@@ -1391,11 +1442,13 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_destinationless_calls_without_a_default_backend() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, FilterProcessor::bus_name()).unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, FilterProcessor::bus_name()).unwrap(),
+            )
+            .unwrap();
         let router = Router::new(
             [String::from("backend")],
             None,
@@ -1440,7 +1493,7 @@ mod tests {
 
     #[tokio::test]
     async fn call_rule_visibility_does_not_grant_unmatched_method_calls() {
-        let mut policy = Policy::new(false);
+        let mut policy = Policy::new();
         policy.add_call_rule(
             MessageRule::new(
                 NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
@@ -1710,9 +1763,191 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unique_talk_policy_allows_inbound_calls_and_signals_before_peer_recording() {
+        let callback = Frame::parse(backend_callback(50), 1024).unwrap();
+        let signal = Frame::parse(backend_unicast_signal(51), 1024).unwrap();
+
+        let mut default_processor = processor_with_policy(Policy::new());
+        default_processor.client_unique_name = Some(String::from(":1.10"));
+        let denied_call = default_processor
+            .process(
+                FrameDirection::BackendToClientAt(0),
+                callback.clone(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_call.len(), 1);
+        assert_eq!(
+            Frame::parse(denied_call[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .kind(),
+            MessageKind::Error
+        );
+        assert!(!default_processor.session.knows_peer(":1.42"));
+        assert!(
+            default_processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    signal.clone(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!default_processor.session.knows_peer(":1.42"));
+
+        let mut see_policy = Policy::new();
+        see_policy
+            .add_access(AccessLevel::See, PolicyNameSelector::Unique)
+            .unwrap();
+        let mut see_processor = processor_with_policy(see_policy);
+        see_processor.client_unique_name = Some(String::from(":1.10"));
+        assert!(
+            see_processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    callback.clone(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .iter()
+                .all(|frame| Frame::parse(frame.bytes().to_vec(), 1024)
+                    .unwrap()
+                    .header()
+                    .kind()
+                    == MessageKind::Error)
+        );
+        assert!(!see_processor.session.knows_peer(":1.42"));
+        assert!(
+            see_processor
+                .process(FrameDirection::BackendToClientAt(0), signal, Vec::new(),)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!see_processor.session.knows_peer(":1.42"));
+
+        let mut talk_policy = Policy::new();
+        talk_policy
+            .add_access(AccessLevel::Talk, PolicyNameSelector::Unique)
+            .unwrap();
+        let mut call_processor = processor_with_policy(talk_policy.clone());
+        call_processor.client_unique_name = Some(String::from(":1.10"));
+        assert!(!call_processor.session.knows_peer(":1.42"));
+        let allowed_call = call_processor
+            .process(FrameDirection::BackendToClientAt(0), callback, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(allowed_call.len(), 1);
+        assert_eq!(
+            Frame::parse(allowed_call[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .kind(),
+            MessageKind::MethodCall
+        );
+        assert!(call_processor.session.knows_peer(":1.42"));
+
+        let mut signal_processor = processor_with_policy(talk_policy);
+        signal_processor.client_unique_name = Some(String::from(":1.10"));
+        assert!(!signal_processor.session.knows_peer(":1.42"));
+        let allowed_signal = signal_processor
+            .process(
+                FrameDirection::BackendToClientAt(0),
+                Frame::parse(backend_unicast_signal(52), 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed_signal.len(), 1);
+        assert_eq!(
+            Frame::parse(allowed_signal[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .kind(),
+            MessageKind::Signal
+        );
+        assert!(signal_processor.session.knows_peer(":1.42"));
+    }
+
+    #[tokio::test]
+    async fn unique_broadcast_policy_keeps_match_and_message_constraints() {
+        let mut policy = Policy::new();
+        policy.add_broadcast_rule(BroadcastRule::new(
+            MessageRule::new(
+                PolicyNameSelector::Unique,
+                Some(PathPattern::new(PathPatternKind::Exact, "/org/example/Events").unwrap()),
+                Some(String::from("org.example.Events")),
+                Some(String::from("Changed")),
+            )
+            .unwrap(),
+        ));
+        let mut processor = processor_with_policy(policy.clone());
+        let matching_rule =
+            MatchRule::parse("type='signal',interface='org.example.Events',member='Changed'")
+                .unwrap();
+        assert!(processor.session.register_subscription(matching_rule));
+
+        let matching = MessageBuilder::new(MessageKind::Signal, 53, ByteOrder::Little)
+            .path("/org/example/Events")
+            .interface("org.example.Events")
+            .member("Changed")
+            .sender(":1.42")
+            .build()
+            .unwrap();
+        let wrong_member = MessageBuilder::new(MessageKind::Signal, 54, ByteOrder::Little)
+            .path("/org/example/Events")
+            .interface("org.example.Events")
+            .member("Other")
+            .sender(":1.42")
+            .build()
+            .unwrap();
+        assert_eq!(
+            processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    Frame::parse(matching.clone(), 1024).unwrap(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            processor
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    Frame::parse(wrong_member, 1024).unwrap(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut unsubscribed = processor_with_policy(policy);
+        assert!(
+            unsubscribed
+                .process(
+                    FrameDirection::BackendToClientAt(0),
+                    Frame::parse(matching, 1024).unwrap(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn peer_disconnect_releases_session_visibility() {
         let owners = SharedOwnerTracker::new(32).unwrap();
-        let mut policy = Policy::new(false);
+        let mut policy = Policy::new();
         policy.add_broadcast_rule(BroadcastRule::new(
             MessageRule::new(
                 NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
@@ -1870,7 +2105,7 @@ mod tests {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_process_id: None,
             backend: String::from("backend"),
-            policy: Policy::new(false),
+            policy: Policy::new(),
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
@@ -1917,7 +2152,7 @@ mod tests {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_process_id: None,
             backend: String::from("backend"),
-            policy: Policy::new(false),
+            policy: Policy::new(),
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
@@ -1974,11 +2209,13 @@ mod tests {
 
     #[tokio::test]
     async fn routes_visible_aliases_to_the_backend_name_and_denies_blocked_names() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
+            )
+            .unwrap();
         let router = Router::new(
             [String::from("backend")],
             Some(String::from("backend")),
@@ -2058,11 +2295,13 @@ mod tests {
 
     #[tokio::test]
     async fn aliased_reply_uses_the_call_owner_and_visible_target_alias() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.public.Second").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.public.Second").unwrap(),
+            )
+            .unwrap();
         let router = Router::new(
             [String::from("backend")],
             Some(String::from("backend")),
@@ -2165,15 +2404,19 @@ mod tests {
 
     #[tokio::test]
     async fn alias_management_rewrites_preserve_the_second_uint32_argument() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Own,
-            NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
-        );
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Own,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
+            )
+            .unwrap();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
+            )
+            .unwrap();
         let router = Router::new(
             [String::from("backend")],
             Some(String::from("backend")),
@@ -2235,11 +2478,13 @@ mod tests {
 
     #[tokio::test]
     async fn aliases_rewrite_match_subscriptions_and_backend_signal_senders() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
+            )
+            .unwrap();
         let router = Router::new(
             [String::from("backend")],
             Some(String::from("backend")),
@@ -2338,15 +2583,19 @@ mod tests {
 
     #[tokio::test]
     async fn backend_alias_rewrites_use_the_current_backend() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.public.Container").unwrap(),
-        );
-        policy.add_access(
-            AccessLevel::See,
-            NamePattern::new(NamePatternKind::Exact, "org.public.Container").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.public.Container").unwrap(),
+            )
+            .unwrap();
+        policy
+            .add_access(
+                AccessLevel::See,
+                NamePattern::new(NamePatternKind::Exact, "org.public.Container").unwrap(),
+            )
+            .unwrap();
         let router = Router::new(
             [String::from("host"), String::from("container")],
             Some(String::from("container")),
@@ -2456,11 +2705,13 @@ mod tests {
 
     #[tokio::test]
     async fn list_names_exposes_visible_aliases_instead_of_backend_names() {
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::See,
-            NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::See,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
+            )
+            .unwrap();
         let router = Router::new(
             [String::from("backend")],
             Some(String::from("backend")),
@@ -2541,7 +2792,7 @@ mod tests {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_process_id: None,
             backend: String::from("backend"),
-            policy: Policy::new(false),
+            policy: Policy::new(),
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,

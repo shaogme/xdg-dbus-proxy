@@ -1,0 +1,247 @@
+use proxy_policy::{
+    AccessLevel, BodyPredicate, BroadcastRule, MessageRule, NamePattern, NamePatternKind,
+    PathPattern, PathPatternKind, Policy, PolicyNameSelector, PredicateValue,
+};
+use serde::Deserialize;
+use serde_json::{Number, Value};
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NamePatternKindFile {
+    Exact,
+    Namespace,
+    PidId,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum PolicyNameSelectorFile {
+    Exact { base: String },
+    Namespace { base: String },
+    PidId { base: String },
+    Unique,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PathPatternKindFile {
+    Exact,
+    Namespace,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamePatternFile {
+    kind: NamePatternKindFile,
+    base: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PathPatternFile {
+    kind: PathPatternKindFile,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeFile {
+    min: i128,
+    max: i128,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum BodyPredicateFile {
+    Equals {
+        index: u16,
+        signature: char,
+        equals: Value,
+    },
+    Range {
+        index: u16,
+        signature: char,
+        range: RangeFile,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallRuleFile {
+    name: PolicyNameSelectorFile,
+    path: Option<PathPatternFile>,
+    interface: Option<String>,
+    member: Option<String>,
+    return_signature: Option<String>,
+    #[serde(default)]
+    arguments: Vec<BodyPredicateFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BroadcastRuleFile {
+    name: PolicyNameSelectorFile,
+    path: Option<PathPatternFile>,
+    interface: Option<String>,
+    member: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PolicyFile {
+    #[serde(default)]
+    see: Vec<PolicyNameSelectorFile>,
+    #[serde(default)]
+    talk: Vec<PolicyNameSelectorFile>,
+    #[serde(default)]
+    own: Vec<NamePatternFile>,
+    #[serde(default)]
+    calls: Vec<CallRuleFile>,
+    #[serde(default)]
+    broadcasts: Vec<BroadcastRuleFile>,
+}
+
+pub(super) struct PolicyConfig;
+
+impl PolicyConfig {
+    pub(super) fn convert(policy: PolicyFile) -> Result<Policy, String> {
+        let mut result = Policy::new();
+        for selector in policy.see {
+            result
+                .add_access(AccessLevel::See, convert_policy_name_selector(selector)?)
+                .map_err(|error| format!("invalid SEE selector: {error:?}"))?;
+        }
+        for selector in policy.talk {
+            result
+                .add_access(AccessLevel::Talk, convert_policy_name_selector(selector)?)
+                .map_err(|error| format!("invalid TALK selector: {error:?}"))?;
+        }
+        for pattern in policy.own {
+            result
+                .add_access(AccessLevel::Own, convert_name_pattern(pattern)?)
+                .map_err(|error| format!("invalid OWN selector: {error:?}"))?;
+        }
+        for call in policy.calls {
+            result.add_call_rule(convert_call_rule(call)?);
+        }
+        for broadcast in policy.broadcasts {
+            let rule = MessageRule::new(
+                convert_policy_name_selector(broadcast.name)?,
+                broadcast.path.map(convert_path_pattern).transpose()?,
+                broadcast.interface,
+                broadcast.member,
+            )
+            .map_err(|error| format!("invalid broadcast rule: {error:?}"))?;
+            result.add_broadcast_rule(BroadcastRule::new(rule));
+        }
+        Ok(result)
+    }
+}
+
+fn convert_call_rule(call: CallRuleFile) -> Result<MessageRule, String> {
+    let rule = MessageRule::new(
+        convert_policy_name_selector(call.name)?,
+        call.path.map(convert_path_pattern).transpose()?,
+        call.interface,
+        call.member,
+    )
+    .map_err(|error| format!("invalid call rule: {error:?}"))?;
+    let arguments = call
+        .arguments
+        .into_iter()
+        .map(convert_body_predicate)
+        .collect::<Result<Vec<_>, _>>()?;
+    rule.with_arguments(arguments, call.return_signature)
+        .map_err(|error| format!("invalid call rule: {error:?}"))
+}
+
+fn convert_body_predicate(predicate: BodyPredicateFile) -> Result<BodyPredicate, String> {
+    match predicate {
+        BodyPredicateFile::Equals {
+            index,
+            signature,
+            equals,
+        } => {
+            let index = convert_body_predicate_index(index)?;
+            let value = match (signature, equals) {
+                ('s' | 'o' | 'g', Value::String(value)) => PredicateValue::String(value),
+                ('b', Value::Bool(value)) => PredicateValue::Boolean(value),
+                ('y' | 'n' | 'q' | 'i' | 'u' | 'x' | 't', Value::Number(value)) => {
+                    let integer = number_to_i128(&value)
+                        .ok_or_else(|| "body predicate integer is out of range".to_owned())?;
+                    PredicateValue::Integer(integer)
+                }
+                _ => return Err("body predicate value does not match its signature".to_owned()),
+            };
+            BodyPredicate::equals(index, signature, value)
+                .map_err(|error| format!("invalid body predicate: {error:?}"))
+        }
+        BodyPredicateFile::Range {
+            index,
+            signature,
+            range,
+        } => {
+            let index = convert_body_predicate_index(index)?;
+            BodyPredicate::range(index, signature, range.min, range.max)
+                .map_err(|error| format!("invalid body predicate range: {error:?}"))
+        }
+    }
+}
+
+fn convert_body_predicate_index(index: u16) -> Result<u8, String> {
+    if index > 254 {
+        return Err("body predicate index must be between 0 and 254".to_owned());
+    }
+    u8::try_from(index).map_err(|_| "body predicate index must be between 0 and 254".to_owned())
+}
+
+fn convert_name_pattern(pattern: NamePatternFile) -> Result<NamePattern, String> {
+    let kind = match pattern.kind {
+        NamePatternKindFile::Exact => NamePatternKind::Exact,
+        NamePatternKindFile::Namespace => NamePatternKind::Namespace,
+        NamePatternKindFile::PidId => NamePatternKind::PidId,
+    };
+    NamePattern::new(kind, pattern.base).map_err(|error| format!("invalid name pattern: {error:?}"))
+}
+
+fn convert_policy_name_selector(
+    selector: PolicyNameSelectorFile,
+) -> Result<PolicyNameSelector, String> {
+    match selector {
+        PolicyNameSelectorFile::Exact { base } => {
+            convert_selector_pattern(NamePatternKind::Exact, base)
+        }
+        PolicyNameSelectorFile::Namespace { base } => {
+            convert_selector_pattern(NamePatternKind::Namespace, base)
+        }
+        PolicyNameSelectorFile::PidId { base } => {
+            convert_selector_pattern(NamePatternKind::PidId, base)
+        }
+        PolicyNameSelectorFile::Unique => Ok(PolicyNameSelector::Unique),
+    }
+}
+
+fn convert_selector_pattern(
+    kind: NamePatternKind,
+    base: String,
+) -> Result<PolicyNameSelector, String> {
+    NamePattern::new(kind, base)
+        .map(PolicyNameSelector::WellKnown)
+        .map_err(|error| format!("invalid name pattern: {error:?}"))
+}
+
+fn convert_path_pattern(pattern: PathPatternFile) -> Result<PathPattern, String> {
+    let kind = match pattern.kind {
+        PathPatternKindFile::Exact => PathPatternKind::Exact,
+        PathPatternKindFile::Namespace => PathPatternKind::Namespace,
+    };
+    PathPattern::new(kind, pattern.value)
+        .map_err(|error| format!("invalid path pattern: {error:?}"))
+}
+
+fn number_to_i128(value: &Number) -> Option<i128> {
+    value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from))
+}

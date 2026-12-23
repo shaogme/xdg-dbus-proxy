@@ -20,6 +20,12 @@ pub struct NamePattern {
     kind: NamePatternKind,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PolicyNameSelector {
+    WellKnown(NamePattern),
+    Unique,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PathPatternKind {
     Exact,
@@ -145,6 +151,35 @@ impl NamePattern {
     }
 }
 
+impl From<NamePattern> for PolicyNameSelector {
+    fn from(pattern: NamePattern) -> Self {
+        Self::WellKnown(pattern)
+    }
+}
+
+impl PolicyNameSelector {
+    pub fn matches(&self, name: &str) -> bool {
+        match self {
+            Self::WellKnown(pattern) => pattern.matches(name),
+            Self::Unique => Header::is_valid_unique_name(name),
+        }
+    }
+
+    pub fn matches_identity(&self, name: &str, owner_pid: Option<u32>) -> bool {
+        match self {
+            Self::WellKnown(pattern) => pattern.matches_identity(name, owner_pid),
+            Self::Unique => Header::is_valid_unique_name(name),
+        }
+    }
+
+    pub fn well_known_pattern(&self) -> Option<&NamePattern> {
+        match self {
+            Self::WellKnown(pattern) => Some(pattern),
+            Self::Unique => None,
+        }
+    }
+}
+
 impl PathPattern {
     pub fn new(kind: PathPatternKind, value: impl Into<String>) -> Result<Self, NamePatternError> {
         let value = value.into();
@@ -200,7 +235,10 @@ fn valid_object_path(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{NamePattern, NamePatternError, NamePatternKind, PathPattern, PathPatternKind};
+    use super::{
+        NamePattern, NamePatternError, NamePatternKind, PathPattern, PathPatternKind,
+        PolicyNameSelector,
+    };
 
     #[test]
     fn name_patterns_respect_component_boundaries_and_ascii_pid_ids() {
@@ -273,5 +311,17 @@ mod tests {
         assert!(!pattern.matches("org.example.Worker-42-"));
         assert!(!pattern.matches("org.example.Worker-42-one"));
         assert!(!pattern.matches("org.example.Worker-42-1-extra"));
+    }
+
+    #[test]
+    fn unique_policy_selector_matches_only_valid_unique_names() {
+        let selector = PolicyNameSelector::Unique;
+
+        assert!(selector.matches(":1.42"));
+        assert!(selector.matches_identity(":1.42", None));
+        assert!(!selector.matches("org.example.Service"));
+        assert!(!selector.matches(":1."));
+        assert!(!selector.matches(":1..42"));
+        assert!(!selector.matches(""));
     }
 }

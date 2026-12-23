@@ -88,11 +88,13 @@ fn access_requires_the_current_owner_process_id_and_exact_rules_stay_independent
     let service = "org.example.Worker-42-0007";
     let owners = owners_with_process_id(service, ":1.9", 42);
     let wrong_owner = owners_with_process_id(service, ":1.9", 41);
-    let mut policy = Policy::new(false);
-    policy.add_access(
-        AccessLevel::Talk,
-        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-    );
+    let mut policy = Policy::new();
+    policy
+        .add_access(
+            AccessLevel::Talk,
+            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+        )
+        .unwrap();
 
     assert_eq!(
         policy.level_for(service, context(&owners)),
@@ -104,11 +106,13 @@ fn access_requires_the_current_owner_process_id_and_exact_rules_stay_independent
         None
     );
 
-    let mut exact_policy = Policy::new(false);
-    exact_policy.add_access(
-        AccessLevel::Talk,
-        NamePattern::new(NamePatternKind::Exact, service).unwrap(),
-    );
+    let mut exact_policy = Policy::new();
+    exact_policy
+        .add_access(
+            AccessLevel::Talk,
+            NamePattern::new(NamePatternKind::Exact, service).unwrap(),
+        )
+        .unwrap();
     assert_eq!(
         exact_policy.level_for(service, context(&OwnerTracker::new(8).unwrap())),
         Some(AccessLevel::Talk)
@@ -131,7 +135,7 @@ fn call_body_and_unique_owner_inheritance_use_the_same_pid_check() {
     .unwrap()
     .with_arguments(vec![predicate], None)
     .unwrap();
-    let mut policy = Policy::new(false);
+    let mut policy = Policy::new();
     policy.add_call_rule(rule);
     let call = Frame::parse(
         MessageBuilder::new(MessageKind::MethodCall, 1, ByteOrder::Little)
@@ -171,7 +175,7 @@ fn broadcast_rules_check_the_sender_owner_process_id() {
     let service = "org.example.Worker-42-1";
     let owners = owners_with_process_id(service, ":1.9", 42);
     let wrong_owner = owners_with_process_id(service, ":1.9", 41);
-    let mut policy = Policy::new(false);
+    let mut policy = Policy::new();
     policy.add_broadcast_rule(BroadcastRule::new(
         MessageRule::new(
             NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
@@ -216,11 +220,13 @@ fn aliases_use_the_pid_from_their_source_owner_on_the_target_backend() {
         vec![AliasSpec::new("host", source, visible)],
     )
     .unwrap();
-    let mut policy = Policy::new(false);
-    policy.add_access(
-        AccessLevel::Talk,
-        NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
-    );
+    let mut policy = Policy::new();
+    policy
+        .add_access(
+            AccessLevel::Talk,
+            NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
+        )
+        .unwrap();
     let host_context = PolicyContext {
         owners: &owners,
         client_unique_name: None,
@@ -246,8 +252,8 @@ fn aliases_use_the_pid_from_their_source_owner_on_the_target_backend() {
 fn request_name_uses_the_authenticated_pid_without_an_owner_entry() {
     let name = "org.example.Worker-42-1";
     let pattern = NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap();
-    let mut policy = Policy::new(false);
-    policy.add_access(AccessLevel::Own, pattern);
+    let mut policy = Policy::new();
+    policy.add_access(AccessLevel::Own, pattern).unwrap();
     let owners = OwnerTracker::new(8).unwrap();
     let context = client_context(&owners, Some(":1.5"), Some(42), None, None);
 
@@ -277,8 +283,8 @@ fn request_name_uses_the_authenticated_pid_without_an_owner_entry() {
 #[test]
 fn request_name_rejects_a_pid_mismatch_even_when_owner_state_disagrees() {
     let pattern = NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap();
-    let mut policy = Policy::new(false);
-    policy.add_access(AccessLevel::Own, pattern);
+    let mut policy = Policy::new();
+    policy.add_access(AccessLevel::Own, pattern).unwrap();
     let unowned = OwnerTracker::new(8).unwrap();
     let mut pending = OwnerTracker::new(8).unwrap();
     pending.begin_snapshot().unwrap();
@@ -302,11 +308,13 @@ fn request_name_rejects_a_pid_mismatch_even_when_owner_state_disagrees() {
 fn current_client_pid_overrides_its_tracked_owner_pid() {
     let service = "org.example.Worker-42-1";
     let owners = owners_with_process_id(service, ":1.9", 41);
-    let mut policy = Policy::new(false);
-    policy.add_access(
-        AccessLevel::Talk,
-        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-    );
+    let mut policy = Policy::new();
+    policy
+        .add_access(
+            AccessLevel::Talk,
+            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+        )
+        .unwrap();
     let context = client_context(&owners, Some(":1.9"), Some(42), None, None);
 
     assert_eq!(policy.level_for(service, context), Some(AccessLevel::Talk));
@@ -316,11 +324,13 @@ fn current_client_pid_overrides_its_tracked_owner_pid() {
 fn other_clients_continue_to_use_the_owner_tracker_pid() {
     let service = "org.example.Worker-99-1";
     let owners = owners_with_process_id(service, ":1.9", 99);
-    let mut policy = Policy::new(false);
-    policy.add_access(
-        AccessLevel::Talk,
-        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-    );
+    let mut policy = Policy::new();
+    policy
+        .add_access(
+            AccessLevel::Talk,
+            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+        )
+        .unwrap();
     let context = client_context(&owners, Some(":1.5"), Some(42), None, None);
 
     assert_eq!(policy.level_for(service, context), Some(AccessLevel::Talk));
@@ -339,11 +349,13 @@ fn aliased_ownership_requests_match_the_visible_name_and_requester_pid() {
         vec![AliasSpec::new("host", source, visible)],
     )
     .unwrap();
-    let mut policy = Policy::new(false);
-    policy.add_access(
-        AccessLevel::Own,
-        NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
-    );
+    let mut policy = Policy::new();
+    policy
+        .add_access(
+            AccessLevel::Own,
+            NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
+        )
+        .unwrap();
     let context = client_context(&owners, Some(":1.5"), Some(42), Some(&router), Some("host"));
 
     assert_eq!(
@@ -366,11 +378,13 @@ fn aliased_ownership_requests_match_the_visible_name_and_requester_pid() {
 
 #[test]
 fn release_name_uses_requester_pid_and_its_single_string_signature() {
-    let mut policy = Policy::new(false);
-    policy.add_access(
-        AccessLevel::Own,
-        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-    );
+    let mut policy = Policy::new();
+    policy
+        .add_access(
+            AccessLevel::Own,
+            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+        )
+        .unwrap();
     let owners = OwnerTracker::new(8).unwrap();
     let context = client_context(&owners, Some(":1.5"), Some(42), None, None);
 
@@ -402,11 +416,13 @@ fn release_name_uses_requester_pid_and_its_single_string_signature() {
 fn missing_or_zero_client_pid_denies_pid_id_but_keeps_exact_and_namespace_own_rules() {
     let owners = OwnerTracker::new(8).unwrap();
     let name = "org.example.Worker-42-1";
-    let mut pid_policy = Policy::new(false);
-    pid_policy.add_access(
-        AccessLevel::Own,
-        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
-    );
+    let mut pid_policy = Policy::new();
+    pid_policy
+        .add_access(
+            AccessLevel::Own,
+            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+        )
+        .unwrap();
 
     for client_process_id in [None, Some(0)] {
         assert_eq!(
@@ -421,11 +437,13 @@ fn missing_or_zero_client_pid_denies_pid_id_but_keeps_exact_and_namespace_own_ru
         );
     }
 
-    let mut exact_policy = Policy::new(false);
-    exact_policy.add_access(
-        AccessLevel::Own,
-        NamePattern::new(NamePatternKind::Exact, name).unwrap(),
-    );
+    let mut exact_policy = Policy::new();
+    exact_policy
+        .add_access(
+            AccessLevel::Own,
+            NamePattern::new(NamePatternKind::Exact, name).unwrap(),
+        )
+        .unwrap();
     assert!(matches!(
         authorize_ownership(
             &exact_policy,
@@ -437,11 +455,13 @@ fn missing_or_zero_client_pid_denies_pid_id_but_keeps_exact_and_namespace_own_ru
         ManagementDecision::Forward { .. }
     ));
 
-    let mut namespace_policy = Policy::new(false);
-    namespace_policy.add_access(
-        AccessLevel::Own,
-        NamePattern::new(NamePatternKind::Namespace, "org.example").unwrap(),
-    );
+    let mut namespace_policy = Policy::new();
+    namespace_policy
+        .add_access(
+            AccessLevel::Own,
+            NamePattern::new(NamePatternKind::Namespace, "org.example").unwrap(),
+        )
+        .unwrap();
     assert!(matches!(
         authorize_ownership(
             &namespace_policy,

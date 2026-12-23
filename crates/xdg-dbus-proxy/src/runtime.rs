@@ -317,7 +317,7 @@ mod tests {
             filter: false,
             logging: LoggingConfig::disabled(),
             auth_identity: String::from("proxy"),
-            policy: Policy::new(false),
+            policy: Policy::new(),
             router: test_router(),
             dynamic_policy: None,
         }
@@ -490,7 +490,7 @@ mod tests {
                     filter: false,
                     logging: LoggingConfig::disabled(),
                     auth_identity: String::from("proxy"),
-                    policy: Policy::new(false),
+                    policy: Policy::new(),
                     router: test_router(),
                     dynamic_policy: None,
                 }],
@@ -617,7 +617,7 @@ mod tests {
                     filter: true,
                     logging: LoggingConfig::disabled(),
                     auth_identity: String::from("proxy"),
-                    policy: Policy::new(false),
+                    policy: Policy::new(),
                     router: test_router(),
                     dynamic_policy: None,
                 }],
@@ -683,7 +683,7 @@ mod tests {
                 filter: false,
                 logging: LoggingConfig::disabled(),
                 auth_identity: String::from("peer"),
-                policy: Policy::new(false),
+                policy: Policy::new(),
                 router: test_router(),
                 dynamic_policy: None,
             }],
@@ -829,7 +829,7 @@ mod tests {
                 filter: true,
                 logging: LoggingConfig::disabled(),
                 auth_identity: String::from("peer"),
-                policy: Policy::new(false),
+                policy: Policy::new(),
                 router: test_router(),
                 dynamic_policy: None,
             }],
@@ -1313,31 +1313,43 @@ mod tests {
             }
         });
         let (mut ready_reader, ready_writer) = UnixStream::pair().unwrap();
-        let mut policy = Policy::new(false);
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.container.Service").unwrap(),
-        );
-        policy.add_access(
-            AccessLevel::See,
-            NamePattern::new(NamePatternKind::Exact, "org.container.Service").unwrap(),
-        );
-        policy.add_access(
-            AccessLevel::Own,
-            NamePattern::new(NamePatternKind::Exact, "org.container.Service").unwrap(),
-        );
-        policy.add_access(
-            AccessLevel::Talk,
-            NamePattern::new(NamePatternKind::Exact, "org.freedesktop.DBus").unwrap(),
-        );
-        policy.add_access(
-            AccessLevel::See,
-            NamePattern::new(NamePatternKind::Exact, "org.host.Activator").unwrap(),
-        );
-        policy.add_access(
-            AccessLevel::See,
-            NamePattern::new(NamePatternKind::Exact, "org.container.Activator").unwrap(),
-        );
+        let mut policy = Policy::new();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.container.Service").unwrap(),
+            )
+            .unwrap();
+        policy
+            .add_access(
+                AccessLevel::See,
+                NamePattern::new(NamePatternKind::Exact, "org.container.Service").unwrap(),
+            )
+            .unwrap();
+        policy
+            .add_access(
+                AccessLevel::Own,
+                NamePattern::new(NamePatternKind::Exact, "org.container.Service").unwrap(),
+            )
+            .unwrap();
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.freedesktop.DBus").unwrap(),
+            )
+            .unwrap();
+        policy
+            .add_access(
+                AccessLevel::See,
+                NamePattern::new(NamePatternKind::Exact, "org.host.Activator").unwrap(),
+            )
+            .unwrap();
+        policy
+            .add_access(
+                AccessLevel::See,
+                NamePattern::new(NamePatternKind::Exact, "org.container.Activator").unwrap(),
+            )
+            .unwrap();
         let router = Router::new(
             [String::from("host"), String::from("container")],
             Some(String::from("host")),
@@ -1673,7 +1685,7 @@ mod tests {
                 filter: false,
                 logging: LoggingConfig::disabled(),
                 auth_identity: String::from("proxy"),
-                policy: Policy::new(false),
+                policy: Policy::new(),
                 router: test_router(),
                 dynamic_policy: None,
             }],

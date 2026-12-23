@@ -43,15 +43,15 @@ impl RuleValidation {
         call: &BusManagementCall,
         process_id: Option<u32>,
     ) -> ManagementDecision {
-        let input_signature = match call.member.as_str() {
+        let input_signature = match call.member() {
             "RequestName" => "su",
             "ReleaseName" => "s",
             _ => return ManagementDecision::Deny,
         };
-        if !Self::has_signature(&call.input_signature, input_signature) {
+        if !Self::has_signature(call.input_signature(), input_signature) {
             return ManagementDecision::InvalidRequest;
         }
-        let Some(name) = call.first_string.as_deref() else {
+        let Some(name) = call.first_string() else {
             return ManagementDecision::InvalidRequest;
         };
         if !Self::valid_bus_name(name) {

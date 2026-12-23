@@ -12,7 +12,9 @@ use std::{
 };
 
 use libc::{F_DUPFD_CLOEXEC, fcntl};
-use proxy_policy::{AccessLevel, BroadcastRule, MessageRule, NamePattern, Policy, Router};
+use proxy_policy::{
+    AccessLevel, BroadcastRule, MessageRule, NamePattern, Policy, PolicyNameSelector, Router,
+};
 
 use crate::{
     config::Config,
@@ -36,9 +38,8 @@ Global options:
 Proxy options (apply to the preceding ADDRESS PATH pair):
   --filter                       Enable policy filtering
   --log                          Enable diagnostic logging
-  --sloppy-names                 Make all unique names visible
-  --see=NAME                     Grant SEE access; repeatable
-  --talk=NAME                    Grant TALK access; repeatable
+  --see=NAME                     Grant SEE access; use :* for unique names; repeatable
+  --talk=NAME                    Grant TALK access; use :* for all unique names; repeatable
   --own=NAME                     Grant OWN access; repeatable
   --call=NAME=RULE               Add a method-call rule; repeatable
   --broadcast=NAME=RULE          Add a broadcast-signal rule; repeatable
@@ -59,11 +60,10 @@ struct ProxyOptions {
     path: PathBuf,
     filter: bool,
     log: bool,
-    sloppy_names: bool,
     remove_stale_socket: bool,
     auth_identity: String,
-    see: Vec<NamePattern>,
-    talk: Vec<NamePattern>,
+    see: Vec<PolicyNameSelector>,
+    talk: Vec<PolicyNameSelector>,
     own: Vec<NamePattern>,
     calls: Vec<MessageRule>,
     broadcasts: Vec<BroadcastRule>,
@@ -256,7 +256,6 @@ impl ParseState {
                 path: PathBuf::from(operand),
                 filter: false,
                 log: false,
-                sloppy_names: false,
                 remove_stale_socket: false,
                 auth_identity: String::from("proxy"),
                 see: Vec::new(),
@@ -280,14 +279,19 @@ impl ParseState {
         match text {
             "--filter" => proxy.filter = true,
             "--log" => proxy.log = true,
-            "--sloppy-names" => proxy.sloppy_names = true,
+            "--sloppy-names" => {
+                return Err(
+                    "--sloppy-names was removed; use --see=:* to grant SEE to unique names"
+                        .to_owned(),
+                );
+            }
             "--remove-stale-socket" => proxy.remove_stale_socket = true,
             value if value.starts_with("--see=") => {
-                proxy.see.push(parse_name(&value[6..], "--see")?)
+                proxy.see.push(parse_policy_selector(&value[6..], "--see")?)
             }
-            value if value.starts_with("--talk=") => {
-                proxy.talk.push(parse_name(&value[7..], "--talk")?)
-            }
+            value if value.starts_with("--talk=") => proxy
+                .talk
+                .push(parse_policy_selector(&value[7..], "--talk")?),
             value if value.starts_with("--own=") => {
                 proxy.own.push(parse_name(&value[6..], "--own")?)
             }
@@ -336,15 +340,21 @@ impl ProxyOptions {
             .address
             .into_string()
             .map_err(|_| "D-Bus address must be valid UTF-8".to_owned())?;
-        let mut policy = Policy::new(self.sloppy_names);
+        let mut policy = Policy::new();
         for pattern in self.see {
-            policy.add_access(AccessLevel::See, pattern);
+            policy
+                .add_access(AccessLevel::See, pattern)
+                .map_err(|error| format!("invalid SEE selector: {error:?}"))?;
         }
         for pattern in self.talk {
-            policy.add_access(AccessLevel::Talk, pattern);
+            policy
+                .add_access(AccessLevel::Talk, pattern)
+                .map_err(|error| format!("invalid TALK selector: {error:?}"))?;
         }
         for pattern in self.own {
-            policy.add_access(AccessLevel::Own, pattern);
+            policy
+                .add_access(AccessLevel::Own, pattern)
+                .map_err(|error| format!("invalid OWN selector: {error:?}"))?;
         }
         for rule in self.calls {
             policy.add_call_rule(rule);
@@ -573,11 +583,20 @@ fn parse_name(value: &str, option: &str) -> Result<NamePattern, String> {
         .map_err(|_| format!("{option} requires a valid D-Bus name pattern"))
 }
 
+fn parse_policy_selector(value: &str, option: &str) -> Result<PolicyNameSelector, String> {
+    if value == ":*" {
+        return Ok(PolicyNameSelector::Unique);
+    }
+    NamePattern::parse_cli(value)
+        .map(PolicyNameSelector::WellKnown)
+        .map_err(|_| format!("{option} requires a valid D-Bus name pattern or :*"))
+}
+
 fn parse_call_rule(value: &str, option: &str) -> Result<MessageRule, String> {
     let (name, rule) = value
         .split_once('=')
         .ok_or_else(|| format!("{option} requires NAME=RULE"))?;
-    MessageRule::parse_legacy(parse_name(name, option)?, rule)
+    MessageRule::parse_legacy(parse_policy_selector(name, option)?, rule)
         .map_err(|_| format!("{option} contains an invalid method or path rule"))
 }
 
@@ -626,7 +645,13 @@ mod tests {
         let Request::Start(options) = request else {
             panic!("expected proxy start request");
         };
-        assert_eq!(options.proxies[0].talk[0].kind(), NamePatternKind::PidId);
+        assert_eq!(
+            options.proxies[0].talk[0]
+                .well_known_pattern()
+                .unwrap()
+                .kind(),
+            NamePatternKind::PidId
+        );
 
         assert!(
             Options::parse(
@@ -641,6 +666,51 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn unique_selectors_are_accepted_for_policy_rules_only() {
+        let request = Options::parse(
+            [
+                "unix:path=/run/a",
+                "/tmp/a.sock",
+                "--filter",
+                "--see=:*",
+                "--talk=:*",
+                "--call=:*=org.example.Service.Ping",
+                "--broadcast=:*=org.example.Events.Changed",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+        .unwrap();
+        let Request::Start(options) = request else {
+            panic!("expected proxy start request");
+        };
+        assert!(options.proxies[0].see[0].matches(":1.42"));
+        assert!(options.proxies[0].talk[0].matches(":1.42"));
+        assert_eq!(options.proxies[0].calls.len(), 1);
+        assert_eq!(options.proxies[0].broadcasts.len(), 1);
+
+        let own = Options::parse(
+            ["unix:path=/run/a", "/tmp/a.sock", "--own=:*"]
+                .map(OsString::from)
+                .to_vec(),
+        );
+        assert!(own.is_err());
+    }
+
+    #[test]
+    fn removed_sloppy_names_option_suggests_the_see_selector() {
+        let error = Options::parse(
+            ["unix:path=/run/a", "/tmp/a.sock", "--sloppy-names"]
+                .map(OsString::from)
+                .to_vec(),
+        )
+        .unwrap_err();
+
+        assert!(error.contains("--sloppy-names was removed"));
+        assert!(error.contains("--see=:*"));
     }
 
     #[test]

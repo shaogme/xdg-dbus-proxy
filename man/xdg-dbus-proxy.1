@@ -44,23 +44,25 @@ Enable the fixed debug-level text profile for lifecycle, connection,
 authentication, routing, and policy events for the preceding proxy. Message
 header logging remains disabled.
 .TP
-.B --sloppy-names
-Make all unique names visible to the filtered client.
-.TP
 .BI --see= NAME
-Grant SEE access to a name pattern. Repeatable; entries accumulate.
+Grant SEE access to a well-known name pattern or use :* for every valid unique
+name. Repeatable; entries accumulate.
 .TP
 .BI --talk= NAME
-Grant TALK access to a name pattern. Repeatable; entries accumulate.
+Grant TALK access to a well-known name pattern or use :* for every valid unique
+name. TALK on :* grants broad access to ordinary calls and signals from all
+unique names; enable it only when the configuration intends that access.
 .TP
 .BI --own= NAME
 Grant OWN access to a name pattern. Repeatable; entries accumulate.
 .TP
 .BI --call= NAME=RULE
-Add a method-call rule. Repeatable; rules form a union.
+Add a method-call rule. NAME may be a well-known pattern or :*. Repeatable;
+rules form a union.
 .TP
 .BI --broadcast= NAME=RULE
-Add a broadcast-signal rule. Repeatable; rules form a union.
+Add a broadcast-signal rule. NAME may be a well-known pattern or :*. Repeatable;
+rules form a union and still require a matching client AddMatch subscription.
 .TP
 .BI --auth-identity= proxy|peer
 Select backend authentication identity. The default is proxy. Peer mode uses
@@ -79,7 +81,12 @@ backend-reported process ID of the current owner; ID does not affect identity
 matching. Unknown owner identity fails closed. Route and deny rules use the
 name shape alone so calls can be routed before a service starts; they do not
 grant access. Migrate CLI BASE-* patterns to BASE-*-* and JSON kind
-pid_suffix to pid_id. The configuration version remains 1.
+pid_suffix to pid_id. The configuration version remains 1. The policy selector
+:* matches valid unique names and is not a D-Bus name or route destination.
+OWN, route, and deny rules accept only well-known patterns. Migrate the removed
+--sloppy-names option to --see=:*; the former JSON sloppy_names field is
+replaced by a {"kind":"unique"} entry in policy.see. TALK on :* grants broad
+access to all matching unique names.
 .PP
 Filter routes can use distinct physical backend addresses. The proxy merges
 visible bus names and maps unique names within each backend. AddMatch and

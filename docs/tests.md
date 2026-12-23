@@ -64,7 +64,7 @@ main coverage areas are:
 | --- | --- |
 | [`dbus-wire`](../crates/dbus-wire/src/) | Authentication state transitions and configured line limits; header, signature, and body validation; frame boundaries and oversized arrays; message construction and rewrites in both byte orders; match-rule parsing, escaping, matching, alias rewriting, and serialization. |
 | [`proxy-transport`](../crates/proxy-transport/src/) | Activation environment and listener-FD validation; authentication relays, peer identity, and Unix-FD negotiation; ancillary descriptor/frame association; pathname socket ownership and cleanup; readiness writes; bounded opaque, filtered, and multi-backend pumps, including backpressure, half-close, and descriptor budgets. |
-| [`proxy-policy`](../crates/proxy-policy/src/) | Name and path patterns, including namespace boundaries and canonical PID-ID syntax and identity checks; route specificity, deny rules, aliases, and backend-scoped unique names; access levels and scoped message rules; bounded match subscriptions; owner snapshots, PID query bounds, and concurrent owner changes. |
+| [`proxy-policy`](../crates/proxy-policy/src/) | Name and path patterns, including namespace boundaries, canonical PID-ID identity checks, and unique policy selectors; route specificity, deny rules, aliases, and backend-scoped unique names; access levels and scoped message rules; bounded match subscriptions; owner snapshots, PID query bounds, and concurrent owner changes. |
 | [`proxy-runtime`](../crates/proxy-runtime/src/) | Dynamic-policy packet contents, response correlation, synthetic replies, peer credentials, and malformed packets; pending-reply source/owner checks; virtual name and owner translation. |
 | [`xdg-dbus-proxy`](../crates/xdg-dbus-proxy/src/) | Positional argument parsing and NUL-delimited `--args` expansion; JSON duplicate-key, field, cross-reference, and resource-limit validation; address parsing and activation; single- and multi-backend filter processing; owner monitoring; structured log formatting and bounds. |
 
@@ -91,6 +91,11 @@ The real-bus cases exercise:
   mismatched owner PIDs, owner replacement, aliases, multi-backend isolation,
   leading-zero and long item IDs, malformed PID and ID fields, and rejection
   of old `BASE-PID` names; exact body-argument predicates.
+- Direct `:*` / `kind: unique` policy selectors for unique-name SEE and TALK,
+  inbound method calls and unicast signals before peer observation, and
+  broadcast rules that still require matching message fields and a client
+  `AddMatch` subscription. Old `sloppy_names` configuration and
+  `--sloppy-names` options report their migration paths.
 - Delivery of a signal addressed to a unique name only to its target session.
 - Hidden-name behavior for management queries and the distinct scope of
   `SEE`, `TALK`, `OWN`, and unions of detailed call rules.

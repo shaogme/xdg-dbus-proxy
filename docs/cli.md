@@ -55,12 +55,11 @@ repeated where noted.
 | --- | --- |
 | `--filter` | Enable policy filtering. Positional mode has one backend for this proxy and starts with an empty policy; add access or message rules to grant service access. |
 | `--log` | Enable debug-level text logs for lifecycle, connection, authentication, routing, and policy events. Message-header logging is disabled. |
-| `--sloppy-names` | Make every unique D-Bus name visible to the filtered client. |
-| `--see=NAME` | Grant `SEE` access to a name pattern. Repeatable. |
-| `--talk=NAME` | Grant `TALK` access to a name pattern. Repeatable. |
+| `--see=NAME` | Grant `SEE` access to a well-known name pattern or `:*` for unique names. Repeatable. |
+| `--talk=NAME` | Grant `TALK` access to a well-known name pattern or `:*` for unique names. Repeatable. |
 | `--own=NAME` | Grant `OWN` access to a name pattern. Repeatable. |
-| `--call=NAME=RULE` | Add a method-call rule. Repeatable; any matching rule can authorize the call. |
-| `--broadcast=NAME=RULE` | Add a broadcast-signal rule. Repeatable; any matching rule can authorize the signal, subject to a client match subscription. |
+| `--call=NAME=RULE` | Add a method-call rule. `NAME` may be a well-known name pattern or `:*`. Repeatable; any matching rule can authorize the call. |
+| `--broadcast=NAME=RULE` | Add a broadcast-signal rule. `NAME` may be a well-known name pattern or `:*`. Repeatable; any matching rule can authorize the signal, subject to a client match subscription. |
 | `--auth-identity=proxy` or `--auth-identity=peer` | Select the identity used to authenticate to the backend. The default is `proxy`. |
 | `--remove-stale-socket` | Allow removal of a verified stale socket at this listener path. |
 
@@ -94,8 +93,18 @@ The old CLI form `BASE-*` is rejected; use `BASE-*-*`. In JSON, change the
 name-pattern kind from `pid_suffix` to `pid_id` and keep top-level
 `"version": 1`.
 
-Patterns do not match unique names such as `:1.42`. `--sloppy-names` is the
-separate option for making all unique names visible.
+Patterns do not match unique names such as `:1.42`. Policy selectors also
+accept `:*`, which matches every valid unique name. It is accepted only by
+`--see`, `--talk`, `--call`, and `--broadcast`; `--own` remains limited to
+well-known name patterns. The selector is policy syntax and is never treated as
+a D-Bus name or route destination. In a multi-backend proxy, it matches only
+valid unique names received from the backend currently being checked.
+
+`--see=:*` makes unique names visible but does not allow ordinary calls or
+unicast signals. `--talk=:*` grants broad `TALK` access to all unique names and
+allows ordinary calls and signals subject to the existing message checks. Use
+it only when the configuration intentionally grants that broad access. The
+removed `--sloppy-names` option reports `--see=:*` as its migration.
 
 Access grants accumulate. The highest matching level wins, with
 `OWN > TALK > SEE`:
@@ -218,8 +227,10 @@ Every proxy requires `name`, `listener`, and `mode`.
 | `policy` | Filter-mode access and message rules. Required in filter mode; an empty object is valid but grants no ordinary service access. Forbidden in opaque mode. |
 | `auth_identity` | `proxy` (default) or `peer`. |
 | `log` | Optional structured logging configuration. |
-| `sloppy_names` | If `true`, make all unique names visible in filtered mode. Defaults to `false`. |
 | `dynamic_policy` | Optional Unix socket service consulted for applicable detailed call rules. Filter mode only. |
+
+The former proxy-level `sloppy_names` field is rejected. Move `true` to
+`policy.see` as `{ "kind": "unique" }`; the configuration version remains 1.
 
 The listener is a tagged object with one of these shapes:
 
@@ -405,7 +416,6 @@ and raw operating-system error text are not logged.
           }
         ]
       },
-      "sloppy_names": false,
       "auth_identity": "proxy"
     }
   ]

@@ -1,0 +1,263 @@
+use std::collections::{BTreeMap, HashSet};
+
+use dbus_wire::{BodyValue, Header};
+
+use super::{PolicyError, validation::RuleValidation};
+use crate::{ArgumentValue, BodyPredicate, PathPattern, PolicyNameSelector};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MessageRule {
+    name: PolicyNameSelector,
+    path: Option<PathPattern>,
+    interface: Option<String>,
+    member: Option<String>,
+    arguments: Vec<BodyPredicate>,
+    return_signature: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BroadcastRule {
+    rule: MessageRule,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BusManagementCall {
+    member: String,
+    input_signature: String,
+    first_string: Option<String>,
+}
+
+impl MessageRule {
+    pub fn new(
+        name: impl Into<PolicyNameSelector>,
+        path: Option<PathPattern>,
+        interface: Option<String>,
+        member: Option<String>,
+    ) -> Result<Self, PolicyError> {
+        if interface
+            .as_deref()
+            .is_some_and(|value| !RuleValidation::valid_dotted_identifier(value))
+        {
+            return Err(PolicyError::InvalidInterface);
+        }
+        if member
+            .as_deref()
+            .is_some_and(|value| !RuleValidation::valid_identifier(value))
+        {
+            return Err(PolicyError::InvalidMember);
+        }
+        Ok(Self {
+            name: name.into(),
+            path,
+            interface,
+            member,
+            arguments: Vec::new(),
+            return_signature: None,
+        })
+    }
+
+    pub fn with_arguments(
+        mut self,
+        arguments: Vec<BodyPredicate>,
+        return_signature: Option<String>,
+    ) -> Result<Self, PolicyError> {
+        let mut indexes = HashSet::new();
+        if arguments
+            .iter()
+            .any(|predicate| !indexes.insert(predicate.index()))
+        {
+            return Err(PolicyError::DuplicateArgumentIndex);
+        }
+        if return_signature
+            .as_deref()
+            .is_some_and(|signature| !Header::is_valid_signature(signature))
+        {
+            return Err(PolicyError::InvalidReturnSignature);
+        }
+        self.arguments = arguments;
+        self.return_signature = return_signature;
+        Ok(self)
+    }
+
+    pub fn parse_legacy(
+        name: impl Into<PolicyNameSelector>,
+        value: &str,
+    ) -> Result<Self, PolicyError> {
+        let mut parts = value.split('@');
+        let method = parts.next().ok_or(PolicyError::InvalidLegacyRule)?;
+        let path_text = parts.next();
+        if parts.next().is_some() {
+            return Err(PolicyError::InvalidLegacyRule);
+        }
+        let (interface, member) = RuleValidation::parse_legacy_method(method)?;
+        let path = path_text
+            .filter(|value| !value.is_empty())
+            .map(PathPattern::parse_legacy)
+            .transpose()
+            .map_err(|_| PolicyError::InvalidLegacyRule)?;
+        Self::new(name, path, interface, member)
+    }
+
+    pub fn matches(&self, name: &str, header: &Header) -> bool {
+        self.arguments.is_empty() && self.matches_header(name, header)
+    }
+
+    pub fn matches_with_body(&self, name: &str, header: &Header, body: &[u8]) -> bool {
+        self.authorized_arguments(name, header, body).is_some()
+    }
+
+    pub fn authorized_arguments(
+        &self,
+        name: &str,
+        header: &Header,
+        body: &[u8],
+    ) -> Option<Vec<ArgumentValue>> {
+        if !self.matches_header(name, header) {
+            return None;
+        }
+        if self.arguments.is_empty() {
+            return Some(Vec::new());
+        }
+        let indexes = self
+            .arguments
+            .iter()
+            .map(BodyPredicate::index)
+            .collect::<Vec<_>>();
+        let values = header.decode_body_arguments(body, &indexes).ok()?;
+        if self
+            .arguments
+            .iter()
+            .zip(&values)
+            .any(|(predicate, value)| !predicate.matches(value))
+        {
+            return None;
+        }
+        Some(
+            self.arguments
+                .iter()
+                .zip(values)
+                .map(|(predicate, value)| ArgumentValue {
+                    index: predicate.index(),
+                    signature: predicate.signature(),
+                    value,
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn matches_body(&self, header: &Header, body: &[u8]) -> bool {
+        if self.arguments.is_empty() {
+            return true;
+        }
+        let indexes = self
+            .arguments
+            .iter()
+            .map(BodyPredicate::index)
+            .collect::<Vec<_>>();
+        let Ok(values) = header.decode_body_arguments(body, &indexes) else {
+            return false;
+        };
+        self.arguments
+            .iter()
+            .zip(&values)
+            .all(|(predicate, value)| predicate.matches(value))
+    }
+
+    pub fn return_signature(&self) -> Option<&str> {
+        self.return_signature.as_deref()
+    }
+
+    pub(super) fn selector(&self) -> &PolicyNameSelector {
+        &self.name
+    }
+
+    pub(super) fn has_arguments(&self) -> bool {
+        !self.arguments.is_empty()
+    }
+
+    fn matches_header(&self, name: &str, header: &Header) -> bool {
+        self.name.matches(name)
+            && self
+                .path
+                .as_ref()
+                .is_none_or(|pattern| header.path().is_some_and(|path| pattern.matches(path)))
+            && RuleValidation::optional_text_matches(self.interface.as_deref(), header.interface())
+            && RuleValidation::optional_text_matches(self.member.as_deref(), header.member())
+    }
+
+    pub(super) fn matches_identity(
+        &self,
+        name: &str,
+        header: &Header,
+        process_id: Option<u32>,
+    ) -> bool {
+        self.name.matches_identity(name, process_id)
+            && self
+                .path
+                .as_ref()
+                .is_none_or(|pattern| header.path().is_some_and(|path| pattern.matches(path)))
+            && RuleValidation::optional_text_matches(self.interface.as_deref(), header.interface())
+            && RuleValidation::optional_text_matches(self.member.as_deref(), header.member())
+    }
+
+    pub(super) fn argument_indexes(&self) -> impl Iterator<Item = u8> + '_ {
+        self.arguments.iter().map(BodyPredicate::index)
+    }
+
+    pub(super) fn matches_decoded_arguments(&self, values: &BTreeMap<u8, BodyValue>) -> bool {
+        self.arguments.iter().all(|predicate| {
+            values
+                .get(&predicate.index())
+                .is_some_and(|value| predicate.matches(value))
+        })
+    }
+}
+
+impl BroadcastRule {
+    pub fn new(rule: MessageRule) -> Self {
+        Self { rule }
+    }
+
+    pub fn matches(&self, sender: &str, header: &Header) -> bool {
+        self.rule.matches(sender, header)
+    }
+
+    pub(super) fn selector(&self) -> &PolicyNameSelector {
+        self.rule.selector()
+    }
+
+    pub(super) fn matches_identity(
+        &self,
+        sender: &str,
+        header: &Header,
+        process_id: Option<u32>,
+    ) -> bool {
+        self.rule.matches_identity(sender, header, process_id)
+    }
+}
+
+impl BusManagementCall {
+    pub fn new(
+        member: impl Into<String>,
+        input_signature: impl Into<String>,
+        first_string: Option<String>,
+    ) -> Self {
+        Self {
+            member: member.into(),
+            input_signature: input_signature.into(),
+            first_string,
+        }
+    }
+
+    pub(super) fn member(&self) -> &str {
+        &self.member
+    }
+
+    pub(super) fn input_signature(&self) -> &str {
+        &self.input_signature
+    }
+
+    pub(super) fn first_string(&self) -> Option<&str> {
+        self.first_string.as_deref()
+    }
+}
