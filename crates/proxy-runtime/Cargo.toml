@@ -1,0 +1,16 @@
+[package]
+name = "proxy-runtime"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+rust-version.workspace = true
+description.workspace = true
+
+[dependencies]
+dbus-wire.workspace = true
+libc.workspace = true
+proxy-policy.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,497 @@
+Permissive No-Anthropic License
+SPDX-License-Identifier: LicenseRef-NoAnthropic-1.0
+
+PROJECT-SPECIFIC PARAMETERS (VERSION 1.0)
+
+Copyright notice: Copyright (c) 2026 Shao G.
+Initial Licensor: Shao G.
+Initial Licensor location at first public distribution of Version 1.0:
+Shenzhen, Guangdong Province, People’s Republic of China.
+Governing law: The substantive laws of the People’s Republic of China,
+excluding its conflict-of-law rules and the laws of the Hong Kong Special
+Administrative Region, the Macao Special Administrative Region, and Taiwan.
+Forum: The competent people’s courts at the Initial Licensor location
+specified above.
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. DEFINITIONS.
+
+   1.1. “Licensor” means the copyright owner or other rights holder that
+   applies this License to a Work. “Initial Licensor” means the person or
+   entity identified as Initial Licensor in the Project-Specific
+   Parameters that accompany the Work.
+
+   1.2. “Work” means a work of authorship, database, or other material that
+   Licensor makes available under this License by attaching this License,
+   an SPDX-License-Identifier referring to this License, or a written
+   licensing notice to it, or by identifying it in a manifest distributed
+   with the Work. A repository, archive, or website does not make every
+   item it contains part of the Work. Third-party material identified as
+   separately licensed or excluded is not covered by this License. When
+   this License is placed at the root of a repository or package, it
+   applies to original material in that repository or package that
+   Licensor is authorized to license, unless a file-level notice or
+   manifest says otherwise.
+
+   1.3. “Covered Material” means the Work and a copy or modification of it
+   to the extent that the copy or modification contains protectable
+   expression, database contents, or other protectable subject matter that Licensor
+   is authorized to license. It includes source and object code,
+   documentation, text, images, datasets, benchmarks, configurations, and
+   model weights only when those items are identified as part of the Work.
+   A fact, idea, method, unprotected element, independently created work,
+   or output that does not reproduce protectable material is not Covered
+   Material merely because it relates to, was informed by, or was generated
+   with the Work. Whether a particular model or output is legally derived
+   from the Work depends on applicable law and the material actually
+   reproduced.
+
+   1.4. “Contribution” means an original work of authorship or other
+   material intentionally submitted to Licensor for inclusion in the Work
+   by its rights holder or by a person authorized to submit it. A
+   submission conspicuously designated “Not a Contribution” is not a
+   Contribution. “Contributor” means Licensor and each rights holder on
+   whose behalf a Contribution included in the Work is licensed under this
+   License.
+
+   1.5. “Control” means direct or indirect ownership of more than fifty
+   percent (50%) of voting interests, or the power by contract or otherwise
+   to direct the management or policies of an entity. “Affiliate” means an
+   entity that controls, is controlled by, or is under common control with
+   another entity.
+
+   1.6. “Excluded Party” means Anthropic, PBC; its Affiliates, successors,
+   and assigns; and any person acting as an officer, director, employee,
+   contractor, or agent for, on behalf of, or at the direction of one of
+   those entities. A natural person is not an Excluded Party when acting
+   independently for that person’s own purposes and not on behalf of an
+   Excluded Party.
+
+   1.7. “Excluded System” means a crawler, scraper, training or data
+   pipeline, model, evaluation harness, product, or service owned,
+   controlled, or operated by an Excluded Party for that Excluded Party’s
+   own benefit. Examples include Claude, Claude Code, ClaudeBot,
+   Claude-Web, Claude-User, Claude-SearchBot, and anthropic-ai, together
+   with any successor or replacement. The examples are not exhaustive.
+   A neutral hosting, cloud, content-delivery, or network provider is not
+   an Excluded System merely because it transmits or stores material at
+   an independent user’s direction.
+
+   1.8. “Eligible User” means an individual or entity that is not an
+   Excluded Party and is not exercising rights on behalf of an Excluded
+   Party.
+
+   1.9. “User-Directed Service Processing” means temporary and technically
+   necessary processing of Covered Material by an Excluded Party solely
+   to provide a response to an Eligible User’s specific request, together
+   with service security, abuse prevention, reliability, and troubleshooting
+   strictly necessary to provide that service. It does not include use for
+   the Excluded Party’s model or product improvement, training, research,
+   evaluation, or other independent purpose.
+
+   1.10. “Independent Researcher” means an individual researcher, research
+   organization, or cultural heritage institution that is not an Excluded
+   Party and is conducting bona fide scientific research independently of
+   an Excluded Party’s product, model, or commercial development.
+
+   1.11. “Acquired Business” means a licensee that was not an Excluded
+   Party before an Excluded Party obtained Control of it, or that is
+   operated as a separately identifiable business following such a change
+   of Control.
+
+   1.12. “Processing Artifact” means a dataset, synthetic data, model
+   parameter or weight, benchmark result, or other artifact produced by
+   processing Covered Material. Calling something a Processing Artifact
+   does not by itself mean that it is a derivative work or contains
+   protectable material from the Work.
+
+2. COPYRIGHT AND RELATED-RIGHTS LICENSE.
+
+   Subject to this License, each Contributor grants each person or entity
+   that is not an Excluded Party a worldwide, royalty-free, non-exclusive,
+   perpetual license, irrevocable except as stated in Section 10, under
+   the copyrights and related rights that Contributor is authorized to
+   license, to reproduce, prepare modifications and derivative works of,
+   publicly display and perform, distribute, sublicense, and sell the Work
+   and Covered Material in any medium or format, with or without
+   modification, for any lawful purpose, including commercial purposes.
+
+   This License does not require distribution of source code, publication
+   of modifications, or licensing of independent and separable works under
+   this License. The permission to sublicense applies only to rights
+   actually granted under this License and does not authorize a recipient
+   to remove or broaden the restrictions in Sections 5 through 8, or to
+   disregard the conditions and limits on change-of-control permissions
+   in Section 9.
+
+3. PATENT LICENSE.
+
+   Subject to this License, each Contributor grants each person or entity
+   that is not an Excluded Party a worldwide, royalty-free, non-exclusive,
+   perpetual patent license, subject to termination under this Section
+   and Section 10, to make, have made, use, offer to sell, sell, import,
+   and otherwise
+   transfer the Work and modifications of the Work. This grant covers only
+   patent claims that the Contributor is authorized to license and that
+   are necessarily infringed by that Contributor’s Contribution alone or
+   by the Contribution in combination with the Work to which it was
+   submitted. It does not license unrelated patent claims or claims owned
+   by a person who is not a Contributor.
+
+   If a licensee institutes patent litigation, including a cross-claim or
+   counterclaim, against a Contributor alleging that the Work or that
+   Contributor’s Contribution constitutes direct or contributory patent
+   infringement, the patent licenses granted to that licensee under this
+   License for the Work terminate on the date the litigation is filed.
+   Litigation concerning another product, an unrelated patent, or a claim
+   that does not allege infringement by the Work or Contribution does not
+   trigger this termination.
+
+4. DATABASE RIGHTS AND RIGHTS NOT GRANTED.
+
+   Where a Contributor owns or controls a database right or comparable
+   right in the Work and applicable law recognizes that right, the
+   Contributor grants each person or entity that is not an Excluded Party
+   permission to extract and reutilize the covered database contents as
+   part of the rights granted in Section 2.
+
+   This License does not grant permission to use any trade name,
+   trademark, service mark, logo, product name, or other branding of a
+   Contributor, except for reasonable and necessary use to identify the
+   origin of the Work. It does not grant privacy, publicity, personality,
+   trade-secret, or third-party rights. No Contributor grants a right that
+   the Contributor does not own or control. No moral right is waived
+   except to the extent a Contributor may lawfully consent to the acts
+   expressly permitted by this License; non-waivable moral rights remain
+   unaffected.
+
+5. EXCLUSION OF ANTHROPIC AND ITS OWN USE.
+
+   5.1. No license is granted to an Excluded Party to access, copy, crawl,
+   scrape, download, cache, index, extract, ingest, mine, train, pretrain,
+   post-train, fine-tune, reinforce, distill, evaluate, benchmark, generate
+   synthetic data from, modify, distribute, or otherwise use Covered
+   Material for that Excluded Party’s own benefit or business. This
+   reservation applies to use through an Excluded System and to use by an
+   employee, contractor, agent, Affiliate, successor, or other person
+   acting for an Excluded Party. It includes internal research, safety or
+   alignment work, model or product development, and commercial use.
+
+   5.2. The exclusion is a limitation on permissions granted by the
+   Contributors. It does not create ownership over facts, ideas, or
+   unprotected material; does not convert unprotected conduct into
+   copyright infringement; and does not override an exception or limitation
+   that applicable law makes non-waivable. A public posting of the Work is
+   not itself a license to an Excluded Party, and public availability alone
+   does not make an independent publisher responsible for an Excluded
+   Party’s later conduct.
+
+   5.3. A person or entity that is not an Excluded Party may use the Work
+   with its own tools or services for its own purposes. Merely selecting a
+   tool operated by an Excluded Party does not make the user an Excluded
+   Party, subject to Section 6. No licensee may knowingly transfer or
+   provide Covered Material to an Excluded Party for a use prohibited by
+   this License.
+
+   5.4. Subject to the permission in Section 6, a licensee must not
+   knowingly provide Covered Material or a Processing Artifact to an
+   Excluded Party for the purpose of enabling an act prohibited by Section
+   5.1. This is a condition on the licensee’s exercise of rights under
+   this License; it does not declare that a Processing Artifact is a
+   derivative work, contains Covered Material, or is subject to copyright
+   solely because it was produced by processing the Work. It does not
+   restrict independent work, general knowledge, or an artifact that is
+   not provided to enable a prohibited use.
+
+6. USER-DIRECTED USE OF CLAUDE AND OTHER GENERAL-PURPOSE SERVICES.
+
+   6.1. Notwithstanding Section 5, an Eligible User may submit a reasonably
+   necessary excerpt of Covered Material to Claude, Claude Code, or another
+   general-purpose assistant to obtain a response to that user’s specific
+   request. The Eligible User may receive, retain, and use that response.
+   This permission covers the Eligible User’s personal or independent
+   business use and does not require the user to publish the prompt or
+   response.
+
+   6.2. For the limited purpose in Section 6.1, each Contributor grants the
+   service operator a temporary, non-exclusive permission to make and
+   process copies strictly necessary to return the requested response and
+   to perform service security, abuse prevention, reliability, and
+   troubleshooting strictly necessary to provide the service. The
+   operator may authorize an Affiliate or technical subprocessor to
+   perform that processing only as necessary to provide the requested
+   service and under restrictions no broader than this permission; no
+   such person may use Covered Material for its own purposes. Retention
+   is permitted only for the period disclosed for those limited service
+   purposes. This limited permission is not a license for the operator’s
+   own training, research, evaluation, or product improvement, and creates
+   no broader right in Covered Material.
+
+   6.3. The Eligible User must use settings and a service arrangement that
+   exclude use of the submitted Covered Material for model training,
+   fine-tuning, distillation, benchmarking, model evaluation, product
+   research, or improvement for other users. If the applicable service
+   terms or settings permit such secondary use, that secondary use is not
+   authorized by this License. The operator’s permission under this
+   License is limited to Section 6.2; a separate agreement between the
+   user and operator does not enlarge rights granted by Contributors in
+   Covered Material. This License does not amend or create contractual
+   terms between the user and the operator.
+
+   6.4. This permission covers ordinary interactive requests and excerpts
+   reasonably needed for them. It does not cover bulk upload of a corpus,
+   automated collection, creation of a reusable dataset, repeated model
+   testing or evaluation, or public redistribution of Covered Material.
+   If a response reproduces a substantial part of protectable expression
+   from the Work, rights in that reproduced part remain subject to the
+   applicable rights and notices. A response that does not reproduce
+   protectable expression is not Covered Material solely because it was
+   generated using the Work.
+
+7. TEXT AND DATA MINING; RESEARCH PERMISSION.
+
+   7.1. To the extent that a right held by a Contributor is required by
+   applicable law for a reproduction, extraction, or reuse for text and
+   data mining (“TDM”), the Contributor expressly reserves that right
+   against Excluded Parties, subject to the user-directed permission in
+   Section 6 and any non-waivable legal exception. This reservation covers
+   TDM and related use for training, fine-tuning, distillation, evaluation,
+   benchmarking, and generation of training data. It does not restrict
+   rights granted to other licensees under Section 2 or override a
+   statutory exception that cannot be waived.
+
+   7.2. Each Contributor grants an Independent Researcher permission to
+   reproduce and extract only the material reasonably necessary to conduct bona fide, non-commercial
+   scientific research, including TDM and training or evaluation of a
+   research model solely as a research method. The Independent Researcher
+   may retain research copies with reasonable security for as long as
+   needed for the research and verification of results, and may publish
+   methods, findings, statistics, and outputs that do not reproduce a
+   substantial part of the Covered Material.
+
+   7.3. The additional research permission in Section 7.2 does not permit
+   an Independent Researcher to publicly redistribute the Work or
+   substantial protected portions of it under that permission, or to
+   transfer research data, a research model, or results to an Excluded
+   Party for its products, training, evaluation, or commercial development.
+   These limits apply to the additional permission in Section 7.2 and do
+   not narrow rights independently granted to a non-Excluded licensee
+   under Section 2. Calling an Excluded Party’s own model or product
+   development “research” does not qualify for this contractual permission.
+
+   7.4. Nothing in this License restricts a statutory exception or
+   limitation that cannot lawfully be restricted by contract, including
+   applicable research and cultural-heritage exceptions. This License does
+   not represent that a TDM reservation defeats every statutory exception
+   in every jurisdiction.
+
+8. NOTICES, REDISTRIBUTION, AND INTEGRITY.
+
+   A licensee distributing the Work or a derivative work must:
+
+   (a) give each recipient a copy of this License or a stable link to it;
+   (b) retain copyright, patent, attribution, and source notices that
+       apply to the material being distributed;
+   (c) clearly identify modified files as modified; and
+   (d) preserve this License’s restrictions and exceptions for the
+       Covered Material in the copy or derivative work.
+
+   A licensee may apply different terms to its own original additions and
+   to independent, separable software or materials, provided that it does
+   not purport to remove or alter the rights and terms applicable to
+   Covered Material.
+
+   No person may intentionally remove, conceal, or falsify a copyright,
+   license, patent, attribution, source, TDM-reservation, or release
+   integrity notice to hide the Work’s origin or evade this License. No
+   person may misrepresent a modified file as an unmodified release or
+   bypass a technical access control to carry out an acquisition or use
+   prohibited by this License. This paragraph does not prohibit lawful
+   modification, compatibility work, accessibility changes, or lawful
+   research. A modified release need not match the original release’s
+   digest; it must identify its modifications and must not claim that an
+   original signature verifies the modified release.
+
+   Licensor may publish TDM and crawler notices in machine-readable
+   metadata, response headers, or robots.txt in addition to this License.
+   Those notices supplement, and do not replace, this License. A robots.txt
+   rule is a crawler instruction and is not an access authorization
+   mechanism.
+
+9. CHANGE OF CONTROL, ACQUISITIONS, AND CERTIFICATION.
+
+   9.1. A merger, acquisition, transfer of substantially all assets, or
+   other change in Control does not grant an Excluded Party new rights in
+   Covered Material. A successor that is not an Excluded Party may continue
+   the licensee’s use if it accepts and complies with this License.
+
+   9.2. Notwithstanding Sections 2 through 5, each Contributor grants an
+   Acquired Business a limited, non-exclusive, royalty-free,
+   non-transferable license under the rights described in Sections 2
+   through 4 solely to operate and maintain a product that the Acquired
+   Business operated before the change of Control, make security and
+   maintenance changes to that product, and provide it to customers that
+   are not Excluded Parties. The Acquired Business may grant those
+   customers only the rights needed to use the product, on terms no
+   broader than this License. This license applies only while all of the
+   following conditions are met:
+
+   (a) the Work, repositories, credentials, development environment, and
+       personnel with access are effectively segregated from the Excluded
+       Party;
+   (b) no Covered Material, derivative model or dataset, or relevant
+       output is provided to or used for the Excluded Party’s models,
+       products, research, internal tools, or other business;
+   (c) the Acquired Business does not share development, evaluation,
+       model-training, or general research services with the Excluded
+       Party; and
+   (d) the continued use is for the segregated business and its
+       non-Excluded Party customers, and does not provide the Excluded
+       Party with Covered Material, outputs, technical benefit, or work
+       product developed at the Excluded Party’s direction. Ordinary
+       shareholder returns, including dividends or general enterprise
+       value resulting solely from ownership of the Acquired Business, do
+       not by themselves constitute use of the Work by the Excluded Party.
+
+   9.3. An Acquired Business relying on Section 9.2 must, within thirty
+   (30) days after the change of Control and every twelve (12) months
+   thereafter, keep a certification signed by an authorized officer. The
+   certification must identify the legal entity, its control relationship,
+   the covered Work and product, the segregation measures, the signer, and
+   the date. It may be published or retained for production in a dispute.
+   Certification records facts; it does not change the Control test or
+   excuse conduct inconsistent with Section 9.2.
+
+   9.4. If an Acquired Business cannot immediately satisfy the segregation
+   measures in Section 9.2(a), but complies with Sections 9.2(b) through
+   (d), each Contributor grants that Acquired Business, notwithstanding
+   Sections 2 through 5, a limited,
+   non-exclusive, royalty-free, non-transferable license under the rights
+   described in Sections 2 through 4 for up to twelve (12) months after
+   the change of Control, solely to provide continuity and security fixes
+   for existing deployments and customers. It may grant existing
+   non-Excluded customers only the rights needed to continue using those
+   deployments, on terms no broader than this License. Within thirty (30)
+   days after the change of Control, it must give Licensor a signed notice
+   identifying the entity, product, existing deployments, and the
+   separation measures it is completing, and confirming compliance with
+   Sections 9.2(b) through (d). This transition permission is effective
+   only if the notice is given by that deadline. The Acquired Business may
+   not begin new model training, evaluation, or major feature development
+   under this transition permission. After that period, further use
+   requires a separate written license from the relevant rights holders.
+
+   9.5. If a required certification is not made, the Section 9.2 safe
+   harbor is suspended after written notice and remains suspended until
+   the certification is provided. The Acquired Business has thirty (30)
+   days after notice to provide it. A knowingly false certification is a
+   material breach. If there is specific, credible evidence of a breach,
+   Licensor may request reasonably targeted supporting information. There
+   is no routine or unrestricted audit right; confidential information may
+   be reviewed by an independent reviewer bound to confidentiality or by
+   the dispute-resolution forum.
+
+   No other licensee is required to register with Licensor or provide a
+   certification as a condition of receiving the ordinary license grant.
+   A voluntary statement of independence records facts but cannot turn an
+   Excluded Party’s use into an authorized use.
+
+10. TERMINATION AND REMEDIES.
+
+   10.1. If a licensee materially breaches this License, Licensor may give
+   written notice identifying the Work, conduct, and reasonable steps to
+   cure. For an unintentional and curable breach, the licensee’s rights
+   are suspended upon notice only as to the affected Work and use. The
+   licensee has thirty (30) days after notice to stop the breach, remove
+   unauthorized copies where lawful, and correct the affected
+   distribution. If fully cured within that period, the license
+   automatically reinstates. If not fully cured by the end of that period,
+   the license terminates for that licensee.
+
+   10.2. For a willful breach, including knowingly routing Covered Material
+   to an Excluded Party for prohibited use, continued training after
+   notice, or a knowingly false certification, Licensor may suspend the
+   breaching licensee’s rights upon written notice. The notice must state
+   reasonable steps needed to stop and isolate the conduct. If the breach
+   is not cured within thirty (30) days after notice, the license
+   terminates for that licensee; Licensor may terminate immediately by
+   written notice where the breach cannot reasonably be cured or involves
+   continuing prohibited use. Licensor may reinstate rights after cure by
+   written notice. Termination or suspension affects only the breaching
+   licensee and does not affect compliant downstream recipients whose
+   rights were validly granted.
+
+   10.3. An Excluded Party has no license under Sections 2 through 4 except
+   for the narrow permissions expressly granted in Sections 6, 9.2, and
+   9.4. An unauthorized use is not automatically a contractual breach
+   merely because this License was publicly posted; contract formation
+   and remedies depend on applicable law and the facts. Nothing in this
+   Section limits a claim based on a right or legal theory available under
+   applicable law.
+
+   10.4. A Contributor may seek an injunction, actual damages, or other
+   relief available under applicable law. A court decides whether an
+   injunction or other relief is appropriate. This License does not set
+   an automatic penalty or presumed per-access damage amount.
+
+11. DISCLAIMER OF WARRANTY AND LIMITATION OF LIABILITY.
+
+   THE WORK IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+   PARTICULAR PURPOSE, TITLE, AND NON-INFRINGEMENT. EACH RECIPIENT IS
+   RESPONSIBLE FOR ASSESSING THE WORK AND ITS USE. TO THE MAXIMUM EXTENT
+   PERMITTED BY APPLICABLE LAW, NO CONTRIBUTOR IS LIABLE FOR ANY CLAIM,
+   DAMAGES, OR OTHER LIABILITY ARISING FROM THE WORK OR ITS USE, WHETHER
+   IN CONTRACT, TORT, OR OTHERWISE. NOTHING IN THIS SECTION EXCLUDES OR
+   LIMITS LIABILITY THAT APPLICABLE LAW DOES NOT ALLOW TO BE EXCLUDED OR
+   LIMITED.
+
+12. SEVERABILITY AND INTERPRETATION.
+
+   If a provision is held unenforceable, it will be enforced to the
+   maximum extent permitted by applicable law and the remaining provisions
+   will continue in effect. If the exclusion of a party or a particular
+   remedy is unenforceable, this License does not guarantee that the party
+   will receive no rights; the party’s rights are determined by applicable
+   law. No severability clause can create a restriction or property right
+   that the law does not recognize.
+
+   Nothing in this License waives a non-waivable statutory exception or
+   limitation. This License is not an endorsement of any product or
+   service. No Contributor authorizes any person to claim affiliation with
+   or endorsement by a Contributor.
+
+13. REUSE OF THIS LICENSE TEXT.
+
+   Licensor separately permits any person, including an Excluded Party, to
+   copy, adapt, translate, and redistribute the text of this License as a
+   legal-license template. This permission applies to the license text
+   only, not to the Work or other Covered Material. A person reusing the
+   text must remove project-specific names, rights-holder details, file
+   references, and product names; use a distinct license name and version
+   for a modified text; avoid implying endorsement or official status; and
+   independently confirm authority to grant rights in its own work. This
+   permission grants no trademark, patent, or third-party right and does
+   not carry any project-specific grant from this License into another
+   work.
+
+14. GOVERNING LAW AND FORUM.
+
+   This License is governed by the governing law specified in the
+   Project-Specific Parameters.
+
+   Subject to mandatory jurisdictional rules under applicable law, any
+   dispute arising out of or in connection with this License shall be
+   submitted to the exclusive jurisdiction of the forum specified in the
+   Project-Specific Parameters. The Initial Licensor location stated there
+   is its domicile or principal place of business as of the date this
+   Version 1.0 is first publicly distributed. Mandatory local
+   intellectual-property rules and non-waivable statutory exceptions
+   remain applicable.
+
+   The parties may first attempt to resolve a dispute through written
+   notice and thirty (30) days of good-faith discussions. That process
+   does not prevent a party from seeking urgent relief where available.
+
+END OF TERMS AND CONDITIONS

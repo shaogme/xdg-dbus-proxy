@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/dbus-wire",
+    "crates/proxy-transport",
+    "crates/proxy-policy",
+    "crates/proxy-runtime",
+    "crates/xdg-dbus-proxy",
+]
+
+[workspace.package]
+edition = "2024"
+license-file = "LICENSE"
+rust-version = "1.85"
+version = "0.1.0"
+description = "A Unix D-Bus proxy with frame filtering and policy controls"
+
+[workspace.dependencies]
+dbus-wire = { path = "crates/dbus-wire", version = "0.1.0" }
+libc = "0.2"
+proxy-policy = { path = "crates/proxy-policy", version = "0.1.0" }
+proxy-runtime = { path = "crates/proxy-runtime", version = "0.1.0" }
+proxy-transport = { path = "crates/proxy-transport", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = "deny"

@@ -1,0 +1,107 @@
+.TH XDG-DBUS-PROXY 1 "December 2026" "xdg-dbus-proxy 0.1.0" "User Commands"
+.SH NAME
+xdg-dbus-proxy \- create Unix socket proxies for D-Bus connections
+.SH SYNOPSIS
+.B xdg-dbus-proxy
+[GLOBAL-OPTION ...] ADDRESS PATH [PROXY-OPTION ...] ...
+.br
+.B xdg-dbus-proxy
+[GLOBAL-OPTION ...] --config=FILE
+.SH DESCRIPTION
+Creates one or more local Unix socket listeners and forwards authenticated
+D-Bus connections to a Unix D-Bus backend. The default mode is opaque frame
+forwarding. The optional filter mode applies visibility, method, and signal
+rules.
+.PP
+Unknown options, malformed configuration, invalid listener descriptors, and
+unsupported D-Bus transports fail before the proxy reports readiness.
+.SH OPTIONS
+.TP
+.BR --help
+Print command help and exit.
+.TP
+.BR --version
+Print the program version and exit.
+.TP
+.BI --config= FILE
+Load versioned JSON configuration. See the installed configuration-v1.md and
+proxy-config-v1.schema.json documentation files.
+.TP
+.BI --fd= FD
+Write one ready byte after listeners are available. Stop when the descriptor's
+peer closes. The last occurrence wins.
+.TP
+.BI --args= FD
+Read NUL-separated arguments through EOF and insert them at this position.
+Input bytes and expanded argument count are bounded. A pipe writer must close
+its write end.
+.TP
+.B --filter
+Enable the filtering policy for the preceding ADDRESS PATH pair.
+.TP
+.B --log
+Enable the fixed debug-level text profile for lifecycle, connection,
+authentication, routing, and policy events for the preceding proxy. Message
+header logging remains disabled.
+.TP
+.B --sloppy-names
+Make all unique names visible to the filtered client.
+.TP
+.BI --see= NAME
+Grant SEE access to a name pattern. Repeatable; entries accumulate.
+.TP
+.BI --talk= NAME
+Grant TALK access to a name pattern. Repeatable; entries accumulate.
+.TP
+.BI --own= NAME
+Grant OWN access to a name pattern. Repeatable; entries accumulate.
+.TP
+.BI --call= NAME=RULE
+Add a method-call rule. Repeatable; rules form a union.
+.TP
+.BI --broadcast= NAME=RULE
+Add a broadcast-signal rule. Repeatable; rules form a union.
+.TP
+.BI --auth-identity= proxy|peer
+Select backend authentication identity. The default is proxy. Peer mode uses
+kernel-reported client credentials and fails closed if they cannot be relayed.
+.TP
+.B --remove-stale-socket
+Allow verified stale pathname socket removal for the preceding listener.
+.SH POLICY
+Access levels accumulate and combine as OWN > TALK > SEE. A detailed call or
+broadcast rule permits a message only when every field present in that rule
+matches. Rules are independent, so repeating an option adds another candidate.
+For policy rules, a PID-suffixed name is allowed only when its positive,
+canonical decimal suffix equals the backend-reported process ID of its current
+owner. Unknown owner identity fails closed. Route and deny rules use the name
+shape alone so calls can be routed before a service starts; they do not grant
+access.
+.PP
+Filter routes can use distinct physical backend addresses. The proxy merges
+visible bus names and maps unique names within each backend. AddMatch and
+RemoveMatch are mirrored to every backend; destination-less client signals are
+fanned out. Ordinary calls without a destination use default_backend.
+.SH CONFIGURATION
+The JSON schema is docs/schemas/proxy-config-v1.schema.json in the source
+distribution. Configuration uses UTF-8 JSON, version 1, and rejects unknown
+fields and duplicate object keys. Listener kinds are path, fd, and systemd.
+Each proxy may define a log object with required level, format, and events
+fields. Records go to stderr; message events require trace and may expose D-Bus
+header metadata. Message bodies, credentials, FD contents, backend addresses,
+peer IDs, and raw operating system error text are not logged.
+.SH EXIT STATUS
+Returns 0 after orderly stop or successful help/version output. Invalid input,
+startup failure, readiness write failure, and runtime listener failure return
+nonzero status.
+.SH FILES
+.TP
+.I ~/.config/xdg-dbus-proxy/config.json
+User configuration path used by the systemd unit example.
+.TP
+.I examples/systemd/
+Socket activation unit and sample configuration in the source tree.
+.SH SEE ALSO
+.BR dbus-daemon (1),
+.BR systemd.socket (5),
+.BR systemd.service (5)

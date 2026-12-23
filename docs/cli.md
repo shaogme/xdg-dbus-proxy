@@ -1,0 +1,457 @@
+# Command-line reference
+
+`xdg-dbus-proxy` creates local Unix-domain socket listeners and forwards
+authenticated D-Bus connections to one or more Unix D-Bus backends. It can
+either relay D-Bus traffic opaquely or apply a filtering policy. The executable
+accepts a compact positional form for simple proxies and a versioned JSON
+configuration for multiple listeners, backends, routes, and runtime limits.
+
+The [version 1 JSON Schema](schemas/proxy-config-v1.schema.json) describes the
+configuration field shapes. The checks listed here also include constraints
+enforced by the runtime.
+
+## Synopsis
+
+```text
+xdg-dbus-proxy [GLOBAL-OPTION ...] ADDRESS PATH [PROXY-OPTION ...] ...
+xdg-dbus-proxy [GLOBAL-OPTION ...] --config=FILE
+```
+
+`ADDRESS` is a D-Bus backend address and `PATH` is a local Unix socket path for
+clients. The positional form accepts multiple `ADDRESS PATH` pairs. Options
+such as `--filter` and `--talk` apply to the pair immediately before them.
+Global options must be given before the first pair.
+
+The JSON form loads one configuration file. It cannot be combined with
+positional proxy pairs. `--fd=FD` may be used with either form.
+
+## Global options
+
+| Option | Description |
+| --- | --- |
+| `--help` | Print usage and exit. |
+| `--version` | Print the program version and exit. |
+| `--config=FILE` | Load a version 1 JSON configuration. This option may appear once. |
+| `--fd=FD` | Write one byte to the descriptor after listeners and required filtered-backend owner monitors are ready. The process stops when the descriptor's peer closes. If repeated, the last value is used. |
+| `--args=FD` | Read NUL-separated arguments from the descriptor through EOF and insert them at this position in the argument list. |
+
+Descriptor values must be non-negative decimal numbers. `--args` duplicates
+the descriptor before reading, so the original descriptor remains open. An
+input ending in NUL does not create an additional argument. With no JSON
+configuration, argument expansion is limited to 1 MiB of input bytes and
+16,384 expanded arguments. The JSON `max_args_bytes` and `max_args_count`
+limits override these defaults when a leading `--config=FILE` is present.
+
+`--fd` is a readiness and lifetime channel, not a listener. It receives one
+ready byte only after startup has prepared listeners and initialized required
+owner monitors. Closing the other end requests shutdown.
+
+## Positional proxy options
+
+Each proxy option applies to the preceding `ADDRESS PATH` pair. Options can be
+repeated where noted.
+
+| Option | Description |
+| --- | --- |
+| `--filter` | Enable policy filtering. Positional mode has one backend for this proxy and starts with an empty policy; add access or message rules to grant service access. |
+| `--log` | Enable debug-level text logs for lifecycle, connection, authentication, routing, and policy events. Message-header logging is disabled. |
+| `--sloppy-names` | Make every unique D-Bus name visible to the filtered client. |
+| `--see=NAME` | Grant `SEE` access to a name pattern. Repeatable. |
+| `--talk=NAME` | Grant `TALK` access to a name pattern. Repeatable. |
+| `--own=NAME` | Grant `OWN` access to a name pattern. Repeatable. |
+| `--call=NAME=RULE` | Add a method-call rule. Repeatable; any matching rule can authorize the call. |
+| `--broadcast=NAME=RULE` | Add a broadcast-signal rule. Repeatable; any matching rule can authorize the signal, subject to a client match subscription. |
+| `--auth-identity=proxy` or `--auth-identity=peer` | Select the identity used to authenticate to the backend. The default is `proxy`. |
+| `--remove-stale-socket` | Allow removal of a verified stale socket at this listener path. |
+
+Without `--filter`, the proxy runs in opaque mode. Opaque mode forwards
+authenticated D-Bus frames without applying name or message policy. It still
+uses the D-Bus authentication exchange and bounded frame and descriptor
+handling.
+
+### Name patterns
+
+`NAME` must be a valid well-known D-Bus name or one of these patterns:
+
+| Form | Matches |
+| --- | --- |
+| `org.example.Service` | Exactly that well-known name. |
+| `org.example.*` | The base name and names below its dotted namespace, such as `org.example.Service`. It does not match `org.examples.Service`. |
+| `org.example.Worker-*` | Names with the base followed by a hyphen and one or more decimal digits, such as `org.example.Worker-4312`. |
+
+Route and deny rules use PID-suffixed names by this shape so routing can happen
+before a service starts. Access, call, and broadcast policy also require a
+positive canonical suffix equal to the current owner PID reported by the
+selected backend. Unknown or failed owner PID queries do not match. Exact and
+namespace policy rules do not depend on PID data. Aliases take the suffix from
+the client-visible name and the PID from the alias source owner.
+
+Patterns do not match unique names such as `:1.42`. `--sloppy-names` is the
+separate option for making all unique names visible.
+
+Access grants accumulate. The highest matching level wins, with
+`OWN > TALK > SEE`:
+
+* `SEE` makes names visible and allows the relevant read-only name and owner
+  queries.
+* `TALK` permits ordinary method calls and signals, subject to message rules.
+* `OWN` also permits name ownership operations.
+
+Detailed call and broadcast rules grant narrower permissions. A rule's name
+and each configured method, path, interface, or member field must match.
+Repeating a rule option adds an alternative.
+
+### Legacy call and broadcast rule syntax
+
+The positional `RULE` syntax is:
+
+```text
+[METHOD][@PATH]
+```
+
+`METHOD` can be omitted or set to `*` to match any interface and member. It can
+also be `interface.*` to match any member on one interface, or
+`interface.member` to match one method or signal member. `PATH` is optional;
+when present, it is an exact object path unless it ends in `/*`, which matches
+that path and descendants on a slash boundary. For example:
+
+```text
+--call=org.example.Control=org.example.Control1.Reload@/org/example/Control
+--call=org.example.Service=org.example.Service1.*@/org/example/Service/*
+--broadcast=org.example.Events=org.example.Events1.Changed@/org/example/Events
+```
+
+Call rules apply to method calls. Broadcast rules apply to destination-less
+signals from the matching sender; clients must also have registered a D-Bus
+match rule for the signal.
+
+### Backend addresses and authentication identity
+
+Backend addresses must contain at least one supported Unix endpoint. The
+runtime accepts `unix:path=...` and, on Linux, `unix:abstract=...`. Address
+values support D-Bus percent escapes. Several alternatives can be separated
+with semicolons; supported Unix endpoints are tried in order. Optional `guid`
+fields are accepted when they contain a 32-character hexadecimal GUID. Other
+Unix address fields and non-Unix transports are not supported as endpoints.
+
+`proxy` authenticates to the backend as the proxy process's effective user.
+`peer` uses the kernel-reported credentials of the connecting client. Peer
+identity is supported on Linux and fails closed if credentials cannot be
+obtained or relayed.
+
+Path listeners fail if the path already exists unless `--remove-stale-socket`
+is set and the existing entry is verified as a stale socket. The runtime
+checks the listener path during startup and cleanup.
+
+### Positional examples
+
+Create an opaque proxy for one backend:
+
+```sh
+xdg-dbus-proxy \
+  'unix:path=/run/user/1000/bus' \
+  "$XDG_RUNTIME_DIR/app-bus.sock"
+```
+
+Create a filtered proxy and grant narrow access:
+
+```sh
+xdg-dbus-proxy \
+  'unix:path=/run/user/1000/bus' \
+  "$XDG_RUNTIME_DIR/app-bus.sock" \
+  --filter \
+  --see=org.example.Status \
+  --talk=org.example.Control \
+  --call=org.example.Control=org.example.Control1.Reload@/org/example/Control \
+  --broadcast=org.example.Events=org.example.Events1.Changed@/org/example/Events
+```
+
+Add `--fd=3` before the address pair when a supervisor needs a readiness
+notification and can keep descriptor 3 open for the proxy's lifetime.
+
+## JSON configuration
+
+Configuration files are UTF-8 JSON, limited to 4 MiB. The root object requires
+`version`, `backends`, and `proxies`; `version` must be `1`. The loader rejects
+duplicate object keys, unknown fields, duplicate names, and invalid
+cross-references.
+
+### Root and backend fields
+
+```json
+{
+  "version": 1,
+  "backends": [
+    { "name": "session", "address": "unix:path=/run/user/1000/bus" },
+    { "name": "isolated", "address": "unix:path=/run/example/isolated-bus" }
+  ],
+  "proxies": []
+}
+```
+
+At least one backend and one proxy are required. Backend `name` values are
+unique identifiers (1 to 63 ASCII characters, starting with a letter and
+continuing with letters, digits, `_`, or `-`). `address` follows the Unix
+backend-address rules above.
+
+### Proxy fields
+
+Every proxy requires `name`, `listener`, and `mode`.
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Unique proxy identifier, using the backend identifier syntax. It is used in structured log records. |
+| `listener` | One of the listener objects described below. |
+| `mode` | `opaque` or `filter`. |
+| `default_backend` | Required by this runtime for both modes. Names a configured backend. |
+| `routes` | Filter-mode name-to-backend rules. Opaque mode does not support routes. |
+| `deny` | Filter-mode name patterns that routing always rejects. |
+| `aliases` | Filter-mode mappings between a backend's source name and the name clients see. |
+| `policy` | Filter-mode access and message rules. Required in filter mode; an empty object is valid but grants no ordinary service access. Forbidden in opaque mode. |
+| `auth_identity` | `proxy` (default) or `peer`. |
+| `log` | Optional structured logging configuration. |
+| `sloppy_names` | If `true`, make all unique names visible in filtered mode. Defaults to `false`. |
+| `dynamic_policy` | Optional Unix socket service consulted for applicable detailed call rules. Filter mode only. |
+
+The listener is a tagged object with one of these shapes:
+
+```json
+{ "kind": "path", "path": "/run/user/1000/app-bus.sock" }
+{ "kind": "path", "path": "/run/user/1000/app-bus.sock", "remove_stale_socket": true }
+{ "kind": "fd", "fd": 3 }
+{ "kind": "systemd", "fd_name": "app-bus" }
+```
+
+An `fd` listener must be an inherited listening `AF_UNIX` stream socket.
+Systemd listeners are matched by `fd_name` against `LISTEN_FDNAMES`. Listener
+paths, explicit FDs, and systemd names must be unique across the configuration;
+duplicate FDs that refer to the same socket are rejected.
+
+### Routes, denies, and aliases
+
+Each route has a `name` pattern and a `backend` identifier:
+
+```json
+"routes": [
+  {
+    "name": { "kind": "namespace", "base": "org.example.Isolated" },
+    "backend": "isolated"
+  }
+]
+```
+
+Name-pattern kinds are `exact`, `namespace`, and `pid_suffix`. Namespace
+patterns match the base and dotted descendants. PID-suffix patterns match the
+base followed by `-` and decimal digits when routing or denying by name shape.
+For policy rules, the suffix must be a positive canonical decimal PID equal to
+the current owner process PID reported by that backend's D-Bus daemon. Missing,
+failed, or stale owner PID data makes the PID-suffix rule fail closed. Exact
+and namespace policy patterns do not depend on PID data. Route patterns with equal
+specificity may not overlap. When patterns of different specificity match,
+the more specific pattern wins. Names that match `deny` are rejected before
+route selection. Calls with no destination use `default_backend`. In
+multi-backend filter mode, destination-less client signals are fanned out to
+all backends.
+
+Aliases map a well-known name on one backend to another name visible to
+clients:
+
+```json
+"aliases": [
+  {
+    "backend": "isolated",
+    "source": "org.example.InternalService",
+    "visible": "org.example.PublicService"
+  }
+]
+```
+
+Alias backend names must exist. Visible names and backend/source pairs must
+be unique, and aliases cannot form cycles or target denied visible names.
+Aliases are translated in routed traffic and the merged filtered bus view.
+
+Opaque mode requires a `default_backend` and rejects routes, denies, aliases,
+static policy, and dynamic policy.
+
+### Filter policy fields
+
+The `policy` object may contain `see`, `talk`, `own`, `calls`, and
+`broadcasts` arrays. Access arrays contain name-pattern objects such as
+`{ "kind": "exact", "base": "org.example.Service" }`.
+
+Call rules require `name` and may specify `path`, `interface`, `member`,
+`return_signature`, and `arguments`. Broadcast rules require `name` and may
+specify `path`, `interface`, and `member`. An exact path object looks like
+`{ "kind": "exact", "value": "/org/example/Control" }`; a namespace path
+matches that object path and descendants on slash boundaries.
+
+An example call rule:
+
+```json
+{
+  "name": { "kind": "exact", "base": "org.example.Control" },
+  "path": { "kind": "exact", "value": "/org/example/Control" },
+  "interface": "org.example.Control1",
+  "member": "SetLevel",
+  "arguments": [
+    { "index": 0, "signature": "s", "equals": "quiet" },
+    { "index": 1, "signature": "u", "range": { "min": 1, "max": 4 } }
+  ],
+  "return_signature": ""
+}
+```
+
+Argument indexes are zero-based and range from 0 through 254. Supported
+predicate signatures are `s`, `o`, `g`, `b`, `y`, `n`, `q`, `i`, `u`, `x`, and
+`t`. `equals` must have a value
+type matching the signature. `range` is available for integer signatures and
+both endpoints are inclusive. Argument indexes must be distinct within a
+rule. `return_signature` is a valid D-Bus signature and is used when a dynamic
+policy service evaluates the call.
+
+Each configured field narrows a rule; all fields and argument predicates in
+one rule must match. Different rules are alternatives. A broad `talk` grant
+allows ordinary calls without a detailed call rule. A dynamic policy service
+is consulted for a matching detailed call rule when broad access has not
+already authorized the call. Broadcast rules also require a matching client
+`AddMatch` subscription.
+
+### Dynamic policy
+
+`dynamic_policy` has this shape:
+
+```json
+"dynamic_policy": {
+  "socket_path": "/run/user/1000/policy.sock",
+  "timeout_ms": 250,
+  "allowed_uid": 1000,
+  "max_frame_bytes": 1048576
+}
+```
+
+`socket_path` is a Unix `SOCK_SEQPACKET` endpoint implementing the proxy's
+`XDP1` version 1 request/response protocol. `timeout_ms` is required and must
+be positive. `allowed_uid` defaults to the proxy's effective UID. The maximum
+frame size defaults to the D-Bus message limit (128 MiB) and may be set from 1
+byte through that limit. Dynamic policy is available only in filter mode.
+
+### Structured logging
+
+`log` requires all three fields:
+
+```json
+"log": {
+  "level": "info",
+  "format": "json",
+  "events": ["lifecycle", "connection", "authentication", "routing", "policy"]
+}
+```
+
+Levels are `error`, `warn`, `info`, `debug`, and `trace`. Formats are `text`
+and `json`. Events are `lifecycle`, `connection`, `authentication`,
+`routing`, `policy`, and `message`. Duplicate or unknown events are rejected.
+Records are written to stderr. Message records are emitted only when `message`
+is selected and the level is `trace`; they can include D-Bus header metadata.
+Message bodies, credentials, descriptor contents, backend addresses, peer IDs,
+and raw operating-system error text are not logged.
+
+### Complete multi-backend example
+
+```json
+{
+  "version": 1,
+  "backends": [
+    { "name": "session", "address": "unix:path=/run/user/1000/bus" },
+    { "name": "isolated", "address": "unix:path=/run/example/isolated-bus" }
+  ],
+  "proxies": [
+    {
+      "name": "app",
+      "listener": { "kind": "path", "path": "/run/user/1000/app-bus.sock" },
+      "mode": "filter",
+      "default_backend": "session",
+      "routes": [
+        {
+          "name": { "kind": "namespace", "base": "org.example.Isolated" },
+          "backend": "isolated"
+        }
+      ],
+      "deny": [
+        { "kind": "exact", "base": "org.example.Blocked" }
+      ],
+      "policy": {
+        "see": [
+          { "kind": "namespace", "base": "org.example" }
+        ],
+        "talk": [
+          { "kind": "exact", "base": "org.example.Control" }
+        ],
+        "calls": [
+          {
+            "name": { "kind": "exact", "base": "org.example.Isolated.Manager" },
+            "path": { "kind": "exact", "value": "/org/example/Isolated/Manager" },
+            "interface": "org.example.Manager1",
+            "member": "Reload"
+          }
+        ]
+      },
+      "sloppy_names": false,
+      "auth_identity": "proxy"
+    }
+  ]
+}
+```
+
+Run it with:
+
+```sh
+xdg-dbus-proxy --config=/etc/xdg-dbus-proxy/app.json
+```
+
+In filter mode, routed backends are presented through one merged client-visible
+bus view. Unique names are mapped per session. `AddMatch` and `RemoveMatch`
+subscriptions are sent to all backends, and destination-less client signals
+are sent to each backend with policy checked for each destination.
+
+## Resource limits
+
+All configured limits must be positive. Values not supplied in `limits` use
+these defaults:
+
+| Field | Default | Description |
+| --- | ---: | --- |
+| `max_connections` | 8 | Concurrent client sessions across all listeners. |
+| `max_names_per_backend` | 65,536 | Unique-name mappings kept per backend in a filtered session. |
+| `max_message_bytes` | 16 MiB | Maximum D-Bus message size. The implementation ceiling is 128 MiB. |
+| `max_fds_per_message` | 253 | Maximum descriptors in one message. The supported ceiling is 253. |
+| `max_queued_fds_per_session` | 4,096 | Descriptor budget for queued, in-flight, and fanned-out session data. Must fit one maximum-sized message; supported maximum is 65,536. |
+| `max_queued_bytes_per_direction` | 16 MiB | Output queue bound for each direction/stream. Must be at least `max_message_bytes`. |
+| `max_total_queued_bytes` | No extra cap | Optional aggregate queue budget. When set, it can lower `max_connections` to fit the configured per-session buffers. |
+| `max_pending_replies_per_session` | 4,096 | Outstanding filtered calls awaiting replies per session. |
+| `max_args_bytes` | 1 MiB | Total bytes read from `--args` descriptors. |
+| `max_args_count` | 16,384 | Expanded command-line argument count. |
+| `max_auth_line_bytes` | 4,096 | Maximum D-Bus authentication line size. |
+| `max_auth_buffer_bytes` | 8,192 | Authentication input buffer; must be at least `max_auth_line_bytes + 2`. |
+| `auth_timeout_ms` | 30,000 | Authentication deadline. |
+| `reply_timeout_ms` | 300,000 | Deadline for filtered replies and initial owner-tracker setup. |
+| `policy_timeout_ms` | 30,000 | Maximum dynamic policy decision time. |
+| `drain_timeout_ms` | 1,000 | Grace period for active sessions during shutdown. |
+
+`max_queued_fds_per_session` cannot be lower than `max_fds_per_message`.
+`max_total_queued_bytes` includes queue and input-buffer estimates for the
+largest configured proxy. If that budget cannot hold one session, startup
+fails.
+
+## Startup, shutdown, and errors
+
+The process prepares listeners and required filtered-backend owner monitors
+before sending the readiness byte on `--fd`. It then serves clients until
+`SIGINT`, `SIGTERM`, readiness-peer closure, or a listener/monitor failure.
+Shutdown stops accepting connections and drains active sessions up to
+`drain_timeout_ms`.
+
+Invalid options, malformed JSON, unknown fields, duplicate JSON keys, invalid
+listener descriptors, unsupported backend transports, and invalid route or
+policy references are reported on stderr. Successful help/version output and
+orderly shutdown return status 0. Input or runtime errors return status 2;
+failure to write help or version output returns status 1.

@@ -1,0 +1,833 @@
+use std::{
+    collections::HashMap,
+    env,
+    ffi::OsString,
+    fs::File,
+    io::{self, Read, Write},
+    os::{
+        fd::{FromRawFd, OwnedFd, RawFd},
+        unix::ffi::OsStringExt,
+    },
+    path::PathBuf,
+};
+
+use libc::{F_DUPFD_CLOEXEC, fcntl};
+use proxy_policy::{AccessLevel, BroadcastRule, MessageRule, NamePattern, Policy, Router};
+
+use crate::{
+    config::Config,
+    logging::LoggingConfig,
+    runtime::{ListenerPlan, ProxyPlan, RunPlan, Runtime, RuntimeLimits},
+};
+use tokio::runtime::Builder;
+
+pub(super) const MAX_ARGUMENT_FD_BYTES: usize = 1_048_576;
+pub(super) const MAX_ARGUMENT_FD_COUNT: usize = 16_384;
+const HELP: &str = "Usage: xdg-dbus-proxy [GLOBAL-OPTION ...] ADDRESS PATH [PROXY-OPTION ...] ...
+       xdg-dbus-proxy [GLOBAL-OPTION ...] --config=FILE
+
+Global options:
+  --help                         Show this help and exit
+  --version                      Show the program version and exit
+  --config=FILE                  Read a versioned JSON configuration
+  --fd=FD                        Write one ready byte; stop when its peer closes
+  --args=FD                      Read NUL-separated arguments from a descriptor
+
+Proxy options (apply to the preceding ADDRESS PATH pair):
+  --filter                       Enable policy filtering
+  --log                          Enable diagnostic logging
+  --sloppy-names                 Make all unique names visible
+  --see=NAME                     Grant SEE access; repeatable
+  --talk=NAME                    Grant TALK access; repeatable
+  --own=NAME                     Grant OWN access; repeatable
+  --call=NAME=RULE               Add a method-call rule; repeatable
+  --broadcast=NAME=RULE          Add a broadcast-signal rule; repeatable
+  --auth-identity=proxy|peer     Select the backend authentication identity
+  --remove-stale-socket          Remove a verified stale listener path
+
+Rules accumulate. Access levels combine as OWN > TALK > SEE. --fd uses the last value.
+Each --args descriptor is read through EOF; a trailing NUL adds no extra argument.
+Filtered routes may use distinct backend addresses. Bus name views are merged;
+match subscriptions and destination-less signals are sent to every backend.
+";
+
+pub struct Application;
+
+#[derive(Debug)]
+struct ProxyOptions {
+    address: OsString,
+    path: PathBuf,
+    filter: bool,
+    log: bool,
+    sloppy_names: bool,
+    remove_stale_socket: bool,
+    auth_identity: String,
+    see: Vec<NamePattern>,
+    talk: Vec<NamePattern>,
+    own: Vec<NamePattern>,
+    calls: Vec<MessageRule>,
+    broadcasts: Vec<BroadcastRule>,
+}
+
+#[derive(Debug)]
+pub(super) struct Options {
+    config: Option<PathBuf>,
+    readiness_fd: Option<RawFd>,
+    proxies: Vec<ProxyOptions>,
+    pending_address: Option<OsString>,
+}
+
+struct ParseState {
+    options: Options,
+    global_options_open: bool,
+}
+
+#[derive(Debug)]
+pub(super) enum Request {
+    Help,
+    Version,
+    Start(Options),
+}
+
+impl Application {
+    pub fn run() -> i32 {
+        let raw_arguments = env::args_os().skip(1).collect::<Vec<_>>();
+        if let Some(request) = Self::early_request(&raw_arguments) {
+            return Self::write_request(request);
+        }
+        let argument_limits = match Self::config_argument_limits(&raw_arguments) {
+            Ok(limits) => limits,
+            Err(error) => return write_error(&format!("xdg-dbus-proxy: {error}")),
+        };
+        let arguments =
+            match Self::expand_argument_fds(raw_arguments, argument_limits.0, argument_limits.1) {
+                Ok(arguments) => arguments,
+                Err(error) => return write_error(&format!("xdg-dbus-proxy: {error}")),
+            };
+        match Options::parse(arguments) {
+            Ok(request) => Self::write_request(request),
+            Err(error) => write_error(&format!("xdg-dbus-proxy: {error}")),
+        }
+    }
+
+    fn early_request(arguments: &[OsString]) -> Option<Request> {
+        for argument in arguments {
+            let Some(text) = argument.to_str() else {
+                break;
+            };
+            match text {
+                "--help" => return Some(Request::Help),
+                "--version" => return Some(Request::Version),
+                _ if is_global_option(text) => {}
+                _ => break,
+            }
+        }
+        None
+    }
+
+    fn write_request(request: Request) -> i32 {
+        match request {
+            Request::Help => write_output(io::stdout().lock(), HELP),
+            Request::Version => write_output(
+                io::stdout().lock(),
+                &format!("xdg-dbus-proxy {}\n", env!("CARGO_PKG_VERSION")),
+            ),
+            Request::Start(options) => run_options(options),
+        }
+    }
+}
+
+impl Options {
+    fn parse(arguments: Vec<OsString>) -> Result<Request, String> {
+        let mut state = ParseState {
+            options: Self {
+                config: None,
+                readiness_fd: None,
+                proxies: Vec::new(),
+                pending_address: None,
+            },
+            global_options_open: true,
+        };
+        let mut arguments = arguments.into_iter().peekable();
+        while let Some(argument) = arguments.next() {
+            if state.options.pending_address.is_some() {
+                state.push_operand(argument)?;
+                continue;
+            }
+            if let Some(text) = argument.to_str() {
+                if state.global_options_open && text == "--help" {
+                    return Ok(Request::Help);
+                }
+                if state.global_options_open && text == "--version" {
+                    return Ok(Request::Version);
+                }
+                if let Some(value) = text.strip_prefix("--config=") {
+                    state.set_config(value)?;
+                    continue;
+                }
+                if let Some(value) = text.strip_prefix("--fd=") {
+                    state.set_readiness_fd(value)?;
+                    continue;
+                }
+                if state.options.proxies.last().is_some() && is_proxy_option(text) {
+                    state.apply_proxy_option(text)?;
+                    continue;
+                }
+                if state.options.proxies.is_empty() && state.global_options_open {
+                    state.push_operand(argument)?;
+                    continue;
+                }
+                if state.options.proxies.last().is_some()
+                    && text.starts_with("--")
+                    && !is_global_option(text)
+                    && arguments.peek().is_some()
+                {
+                    state.push_operand(argument)?;
+                    continue;
+                }
+            }
+            if argument.to_string_lossy().starts_with("--") {
+                return Err(format!(
+                    "unknown or misplaced option: {}",
+                    argument.to_string_lossy()
+                ));
+            }
+            state.push_operand(argument)?;
+        }
+        state.finish()
+    }
+
+    fn into_plan(self) -> Result<RunPlan, String> {
+        if let Some(config) = self.config.as_ref() {
+            let mut plan = Config::load(config)?;
+            if self.readiness_fd.is_some() {
+                plan.readiness_fd = self.readiness_fd;
+            }
+            return Ok(plan);
+        }
+        let proxies = self
+            .proxies
+            .into_iter()
+            .enumerate()
+            .map(|(index, proxy)| proxy.into_plan(index + 1))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(RunPlan {
+            readiness_fd: self.readiness_fd,
+            proxies,
+            limits: RuntimeLimits::default(),
+        })
+    }
+}
+
+impl ParseState {
+    fn set_config(&mut self, value: &str) -> Result<(), String> {
+        self.ensure_global_option()?;
+        if value.is_empty() {
+            return Err("--config requires a file name".to_owned());
+        }
+        if self.options.config.replace(PathBuf::from(value)).is_some() {
+            return Err("--config may appear only once".to_owned());
+        }
+        Ok(())
+    }
+
+    fn set_readiness_fd(&mut self, value: &str) -> Result<(), String> {
+        self.ensure_global_option()?;
+        self.options.readiness_fd = Some(Application::parse_descriptor(value, "--fd")?);
+        Ok(())
+    }
+
+    fn ensure_global_option(&self) -> Result<(), String> {
+        if self.global_options_open && self.options.pending_address.is_none() {
+            Ok(())
+        } else {
+            Err("global options must precede proxy address pairs".to_owned())
+        }
+    }
+
+    fn push_operand(&mut self, operand: OsString) -> Result<(), String> {
+        self.global_options_open = false;
+        if let Some(address) = self.options.pending_address.take() {
+            if address.is_empty() || operand.is_empty() {
+                return Err("ADDRESS and PATH must not be empty".to_owned());
+            }
+            self.options.proxies.push(ProxyOptions {
+                address,
+                path: PathBuf::from(operand),
+                filter: false,
+                log: false,
+                sloppy_names: false,
+                remove_stale_socket: false,
+                auth_identity: String::from("proxy"),
+                see: Vec::new(),
+                talk: Vec::new(),
+                own: Vec::new(),
+                calls: Vec::new(),
+                broadcasts: Vec::new(),
+            });
+        } else {
+            self.options.pending_address = Some(operand);
+        }
+        Ok(())
+    }
+
+    fn apply_proxy_option(&mut self, text: &str) -> Result<(), String> {
+        let proxy = self
+            .options
+            .proxies
+            .last_mut()
+            .ok_or_else(|| "proxy option must follow an ADDRESS PATH pair".to_owned())?;
+        match text {
+            "--filter" => proxy.filter = true,
+            "--log" => proxy.log = true,
+            "--sloppy-names" => proxy.sloppy_names = true,
+            "--remove-stale-socket" => proxy.remove_stale_socket = true,
+            value if value.starts_with("--see=") => {
+                proxy.see.push(parse_name(&value[6..], "--see")?)
+            }
+            value if value.starts_with("--talk=") => {
+                proxy.talk.push(parse_name(&value[7..], "--talk")?)
+            }
+            value if value.starts_with("--own=") => {
+                proxy.own.push(parse_name(&value[6..], "--own")?)
+            }
+            value if value.starts_with("--call=") => {
+                proxy.calls.push(parse_call_rule(&value[7..], "--call")?)
+            }
+            value if value.starts_with("--broadcast=") => {
+                let rule = parse_call_rule(&value[12..], "--broadcast")?;
+                proxy.broadcasts.push(BroadcastRule::new(rule));
+            }
+            value if value.starts_with("--auth-identity=") => {
+                let identity = &value[16..];
+                if !matches!(identity, "proxy" | "peer") {
+                    return Err("--auth-identity must be proxy or peer".to_owned());
+                }
+                proxy.auth_identity = identity.to_owned();
+            }
+            _ => return Err(format!("unknown proxy option: {text}")),
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Request, String> {
+        if self.options.pending_address.is_some() {
+            return Err("positional form requires an ADDRESS PATH pair".to_owned());
+        }
+        if let Some(config) = self.options.config.as_ref() {
+            if !self.options.proxies.is_empty() {
+                return Err("--config cannot be combined with positional proxy pairs".to_owned());
+            }
+            if config.as_os_str().is_empty() {
+                return Err("--config requires a file name".to_owned());
+            }
+            return Ok(Request::Start(self.options));
+        }
+        if self.options.proxies.is_empty() {
+            return Err("provide ADDRESS PATH pairs or --config=FILE".to_owned());
+        }
+        Ok(Request::Start(self.options))
+    }
+}
+
+impl ProxyOptions {
+    fn into_plan(self, index: usize) -> Result<ProxyPlan, String> {
+        let address = self
+            .address
+            .into_string()
+            .map_err(|_| "D-Bus address must be valid UTF-8".to_owned())?;
+        let mut policy = Policy::new(self.sloppy_names);
+        for pattern in self.see {
+            policy.add_access(AccessLevel::See, pattern);
+        }
+        for pattern in self.talk {
+            policy.add_access(AccessLevel::Talk, pattern);
+        }
+        for pattern in self.own {
+            policy.add_access(AccessLevel::Own, pattern);
+        }
+        for rule in self.calls {
+            policy.add_call_rule(rule);
+        }
+        for rule in self.broadcasts {
+            policy.add_broadcast_rule(rule);
+        }
+        let router = Router::new(
+            [String::from("default")],
+            Some(String::from("default")),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .map_err(|error| format!("cannot build default route: {error:?}"))?;
+        Ok(ProxyPlan {
+            proxy_name: format!("proxy-{index}"),
+            backend_addresses: HashMap::from([(String::from("default"), address.clone())]),
+            address,
+            listener: ListenerPlan::Path {
+                path: self.path,
+                remove_stale_socket: self.remove_stale_socket,
+            },
+            filter: self.filter,
+            logging: LoggingConfig::legacy_cli(self.log),
+            auth_identity: self.auth_identity,
+            policy,
+            router,
+            dynamic_policy: None,
+        })
+    }
+}
+
+fn run_options(options: Options) -> i32 {
+    let plan = match options.into_plan() {
+        Ok(plan) => plan,
+        Err(error) => return write_error(&format!("xdg-dbus-proxy: {error}")),
+    };
+    let runtime = match Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            return write_error(&format!("xdg-dbus-proxy: cannot start runtime: {error}"));
+        }
+    };
+    match runtime.block_on(Runtime::run(plan)) {
+        Ok(()) => 0,
+        Err(error) => write_error(&format!("xdg-dbus-proxy: {error}")),
+    }
+}
+
+impl Application {
+    pub(super) fn config_argument_limits(arguments: &[OsString]) -> Result<(usize, usize), String> {
+        let mut path = None;
+        for argument in arguments {
+            let Some(text) = argument.to_str() else {
+                break;
+            };
+            if let Some(value) = text.strip_prefix("--config=") {
+                path = Some(value);
+                break;
+            }
+            if !is_global_option(text) {
+                break;
+            }
+        }
+        let Some(path) = path else {
+            return Ok((MAX_ARGUMENT_FD_BYTES, MAX_ARGUMENT_FD_COUNT));
+        };
+        let plan = Config::load(&PathBuf::from(path))?;
+        let limits = plan.limits.values();
+        Ok((limits.max_args_bytes, limits.max_args_count))
+    }
+
+    pub(super) fn expand_argument_fds(
+        arguments: Vec<OsString>,
+        maximum_bytes: usize,
+        maximum_count: usize,
+    ) -> Result<Vec<OsString>, String> {
+        let mut expanded = Vec::new();
+        let mut global_options_open = true;
+        let mut expecting_path = false;
+        let mut total_argument_bytes = 0usize;
+        for argument in arguments {
+            let argument_text = argument.to_str();
+            let argument_descriptor = if global_options_open
+                && !expecting_path
+                && let Some(text) = argument_text
+            {
+                text.strip_prefix("--args=")
+            } else {
+                None
+            };
+            if let Some(descriptor) = argument_descriptor {
+                let descriptor = Application::parse_descriptor(descriptor, "--args")?;
+                let raw = unsafe { fcntl(descriptor, F_DUPFD_CLOEXEC, 3) };
+                if raw < 0 {
+                    return Err(format!(
+                        "--args could not duplicate FD {descriptor}: {}",
+                        io::Error::last_os_error()
+                    ));
+                }
+                let owned = unsafe { OwnedFd::from_raw_fd(raw) };
+                let mut file = File::from(owned);
+                let mut bytes = Vec::new();
+                let remaining_bytes = maximum_bytes.saturating_sub(total_argument_bytes);
+                Read::take(&mut file, remaining_bytes.saturating_add(1) as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(|error| format!("--args could not read FD {descriptor}: {error}"))?;
+                if bytes.len() > remaining_bytes {
+                    return Err("--args input exceeds the byte limit".to_owned());
+                }
+                total_argument_bytes = total_argument_bytes
+                    .checked_add(bytes.len())
+                    .ok_or_else(|| "--args input exceeds the byte limit".to_owned())?;
+                let mut inserted = Vec::new();
+                Application::append_nul_arguments(&mut inserted, &bytes, maximum_count)?;
+                for inserted_argument in inserted {
+                    update_argument_position(
+                        &inserted_argument,
+                        &mut expanded,
+                        &mut global_options_open,
+                        &mut expecting_path,
+                    );
+                }
+            } else {
+                update_argument_position(
+                    &argument,
+                    &mut expanded,
+                    &mut global_options_open,
+                    &mut expecting_path,
+                );
+            }
+            if expanded.len() > maximum_count {
+                return Err("expanded argument count exceeds the limit".to_owned());
+            }
+        }
+        Ok(expanded)
+    }
+}
+
+fn is_global_option(text: &str) -> bool {
+    matches!(text, "--help" | "--version")
+        || text.starts_with("--config=")
+        || text.starts_with("--fd=")
+        || text.starts_with("--args=")
+}
+
+fn is_proxy_option(text: &str) -> bool {
+    matches!(
+        text,
+        "--filter" | "--log" | "--sloppy-names" | "--remove-stale-socket"
+    ) || [
+        "--see=",
+        "--talk=",
+        "--own=",
+        "--call=",
+        "--broadcast=",
+        "--auth-identity=",
+    ]
+    .iter()
+    .any(|option| text.starts_with(option))
+}
+
+fn update_argument_position(
+    argument: &OsString,
+    expanded: &mut Vec<OsString>,
+    global_options_open: &mut bool,
+    expecting_path: &mut bool,
+) {
+    if *expecting_path {
+        expanded.push(argument.clone());
+        *expecting_path = false;
+    } else if *global_options_open && argument.to_str().is_some_and(is_global_option) {
+        expanded.push(argument.clone());
+    } else if *global_options_open {
+        expanded.push(argument.clone());
+        *global_options_open = false;
+        *expecting_path = true;
+    } else {
+        expanded.push(argument.clone());
+    }
+}
+
+impl Application {
+    pub(super) fn append_nul_arguments(
+        arguments: &mut Vec<OsString>,
+        bytes: &[u8],
+        maximum_count: usize,
+    ) -> Result<(), String> {
+        let mut start = 0;
+        for (index, byte) in bytes.iter().enumerate() {
+            if *byte == 0 {
+                arguments.push(OsString::from_vec(bytes[start..index].to_vec()));
+                start = index + 1;
+            }
+        }
+        if start < bytes.len() {
+            arguments.push(OsString::from_vec(bytes[start..].to_vec()));
+        }
+        if arguments.len() > maximum_count {
+            return Err("expanded argument count exceeds the limit".to_owned());
+        }
+        Ok(())
+    }
+
+    pub(super) fn parse_descriptor(value: &str, option: &str) -> Result<RawFd, String> {
+        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(format!(
+                "{option} requires a non-negative descriptor number"
+            ));
+        }
+        let descriptor = value
+            .parse::<RawFd>()
+            .map_err(|_| format!("{option} requires a valid descriptor number"))?;
+        if descriptor < 0 {
+            return Err(format!(
+                "{option} requires a non-negative descriptor number"
+            ));
+        }
+        Ok(descriptor)
+    }
+}
+
+fn parse_name(value: &str, option: &str) -> Result<NamePattern, String> {
+    NamePattern::parse_cli(value)
+        .map_err(|_| format!("{option} requires a valid D-Bus name pattern"))
+}
+
+fn parse_call_rule(value: &str, option: &str) -> Result<MessageRule, String> {
+    let (name, rule) = value
+        .split_once('=')
+        .ok_or_else(|| format!("{option} requires NAME=RULE"))?;
+    MessageRule::parse_legacy(parse_name(name, option)?, rule)
+        .map_err(|_| format!("{option} contains an invalid method or path rule"))
+}
+
+fn write_output(mut output: impl Write, text: &str) -> i32 {
+    match output.write_all(text.as_bytes()) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+fn write_error(text: &str) -> i32 {
+    let _ = writeln!(io::stderr().lock(), "{text}");
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        ffi::OsString, io::Write, os::fd::AsRawFd, os::unix::net::UnixStream, path::PathBuf,
+    };
+
+    use super::{Application, MAX_ARGUMENT_FD_BYTES, MAX_ARGUMENT_FD_COUNT, Options, Request};
+    use crate::logging::{LogCategory, LogFormat, LogLevel};
+
+    fn argument_reader(contents: &[u8]) -> UnixStream {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(contents).unwrap();
+        drop(writer);
+        reader
+    }
+
+    #[test]
+    fn proxy_options_apply_to_the_pair_that_precedes_them() {
+        let request = Options::parse(
+            [
+                "unix:path=/run/a",
+                "/tmp/a.sock",
+                "--filter",
+                "--talk=org.example.Service",
+                "--talk=org.example.Other",
+                "unix:path=/run/b",
+                "/tmp/b.sock",
+                "--log",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+        .unwrap();
+        let Request::Start(options) = request else {
+            panic!("expected proxy start request");
+        };
+        assert_eq!(options.proxies.len(), 2);
+        assert!(options.proxies[0].filter);
+        assert_eq!(options.proxies[0].talk.len(), 2);
+        assert!(!options.proxies[1].filter);
+        assert!(options.proxies[1].log);
+    }
+
+    #[test]
+    fn legacy_logging_profile_and_proxy_names_are_deterministic() {
+        let request = Options::parse(
+            [
+                "unix:path=/run/a",
+                "/tmp/a.sock",
+                "--log",
+                "unix:path=/run/b",
+                "/tmp/b.sock",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+        .unwrap();
+        let Request::Start(options) = request else {
+            panic!("expected proxy start request");
+        };
+        let plan = options.into_plan().unwrap();
+        assert_eq!(plan.proxies[0].proxy_name, "proxy-1");
+        assert_eq!(plan.proxies[1].proxy_name, "proxy-2");
+        let profile = &plan.proxies[0].logging;
+        assert_eq!(profile.level(), LogLevel::Debug);
+        assert_eq!(profile.format(), LogFormat::Text);
+        for category in [
+            LogCategory::Lifecycle,
+            LogCategory::Connection,
+            LogCategory::Authentication,
+            LogCategory::Routing,
+            LogCategory::Policy,
+        ] {
+            assert!(profile.includes(category));
+        }
+        assert!(!profile.includes(LogCategory::Message));
+        assert!(!plan.proxies[1].logging.has_events());
+    }
+
+    #[test]
+    fn rejects_incomplete_pairs_and_global_options_after_a_pair() {
+        assert!(Options::parse(vec![OsString::from("unix:path=/run/a")]).is_err());
+        assert!(
+            Options::parse(
+                ["unix:path=/run/a", "/tmp/a.sock", "--fd=4"]
+                    .map(OsString::from)
+                    .to_vec()
+            )
+            .is_err()
+        );
+        assert!(
+            Options::parse(
+                ["--config=file.json", "unix:path=/run/a", "/tmp/a.sock"]
+                    .map(OsString::from)
+                    .to_vec()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn accepts_double_dash_operands_in_address_and_path_positions() {
+        let request = Options::parse(
+            ["--custom-address", "--custom-path"]
+                .map(OsString::from)
+                .to_vec(),
+        )
+        .unwrap();
+        let Request::Start(options) = request else {
+            panic!("expected proxy start request");
+        };
+        assert_eq!(
+            options.proxies[0].address,
+            OsString::from("--custom-address")
+        );
+        assert_eq!(options.proxies[0].path, PathBuf::from("--custom-path"));
+    }
+
+    #[test]
+    fn accepts_a_double_dash_address_after_proxy_options() {
+        let request = Options::parse(
+            [
+                "unix:path=/run/a",
+                "/tmp/a.sock",
+                "--filter",
+                "--custom-address",
+                "--custom-path",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+        .unwrap();
+        let Request::Start(options) = request else {
+            panic!("expected proxy start request");
+        };
+        assert_eq!(options.proxies.len(), 2);
+        assert!(options.proxies[0].filter);
+        assert_eq!(
+            options.proxies[1].address,
+            OsString::from("--custom-address")
+        );
+        assert_eq!(options.proxies[1].path, PathBuf::from("--custom-path"));
+    }
+
+    #[test]
+    fn rejects_unknown_option_without_a_following_address_path() {
+        assert!(
+            Options::parse(
+                ["unix:path=/run/a", "/tmp/a.sock", "--unknown"]
+                    .map(OsString::from)
+                    .to_vec()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn path_position_takes_precedence_over_proxy_option_names() {
+        let request = Options::parse(
+            ["unix:path=/run/a", "--filter"]
+                .map(OsString::from)
+                .to_vec(),
+        )
+        .unwrap();
+        let Request::Start(options) = request else {
+            panic!("expected proxy start request");
+        };
+        assert_eq!(options.proxies[0].path, PathBuf::from("--filter"));
+        assert!(!options.proxies[0].filter);
+    }
+
+    #[test]
+    fn argument_expansion_does_not_consume_a_double_dash_path() {
+        let arguments = ["unix:path=/run/a", "--args=not-a-descriptor"]
+            .map(OsString::from)
+            .to_vec();
+        assert_eq!(
+            Application::expand_argument_fds(arguments.clone(), 32, 8).unwrap(),
+            arguments
+        );
+        assert_eq!(
+            Application::config_argument_limits(&[
+                OsString::from("unix:path=/run/a"),
+                OsString::from("--config=/missing/file"),
+            ])
+            .unwrap(),
+            (MAX_ARGUMENT_FD_BYTES, MAX_ARGUMENT_FD_COUNT)
+        );
+    }
+
+    #[test]
+    fn nul_argument_expansion_preserves_empty_fields_without_a_trailing_extra() {
+        let mut arguments = Vec::new();
+        Application::append_nul_arguments(&mut arguments, b"one\0\0three\0", 8).unwrap();
+        assert_eq!(
+            arguments,
+            vec![
+                OsString::from("one"),
+                OsString::new(),
+                OsString::from("three")
+            ]
+        );
+        let mut empty = Vec::new();
+        Application::append_nul_arguments(&mut empty, b"", 8).unwrap();
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn argument_fd_byte_limit_is_total_across_repeated_options() {
+        let reader_a = argument_reader(b"--fd=3");
+        let reader_b = argument_reader(b"--fd=4");
+        let exact_limit_arguments = vec![
+            OsString::from(format!("--args={}", reader_a.as_raw_fd())),
+            OsString::from(format!("--args={}", reader_b.as_raw_fd())),
+        ];
+        assert_eq!(
+            Application::expand_argument_fds(exact_limit_arguments, 12, 8).unwrap(),
+            vec![OsString::from("--fd=3"), OsString::from("--fd=4")]
+        );
+
+        let reader_a = argument_reader(b"--fd=3");
+        let reader_b = argument_reader(b"--fd=4");
+        let over_limit_arguments = vec![
+            OsString::from(format!("--args={}", reader_a.as_raw_fd())),
+            OsString::from(format!("--args={}", reader_b.as_raw_fd())),
+        ];
+        let error = Application::expand_argument_fds(over_limit_arguments, 10, 8).unwrap_err();
+        assert!(error.contains("byte limit"));
+    }
+
+    #[test]
+    fn descriptor_numbers_are_unsigned_decimal() {
+        assert_eq!(Application::parse_descriptor("0", "--fd"), Ok(0));
+        assert!(Application::parse_descriptor("+1", "--fd").is_err());
+        assert!(Application::parse_descriptor("-1", "--fd").is_err());
+        assert!(Application::parse_descriptor("2147483648", "--fd").is_err());
+    }
+}

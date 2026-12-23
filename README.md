@@ -1,0 +1,247 @@
+# xdg-dbus-proxy
+
+`xdg-dbus-proxy` is a Unix D-Bus proxy that exposes local Unix-domain socket
+listeners and forwards authenticated client connections to one or more Unix
+D-Bus backends. It can relay traffic unchanged or enforce a configurable
+filtering policy.
+
+**License:** This project uses a project-specific Permissive No-Anthropic
+License (`LicenseRef-NoAnthropic-1.0`). It grants broad, royalty-free rights
+to eligible users and sets restrictions and limited exceptions for Anthropic,
+PBC and related parties as defined by the license. Redistribution also has
+conditions. See [LICENSE](LICENSE) for the complete terms.
+
+The project is currently distributed as source. Clone this repository and
+build the executable with Cargo; this README does not assume a prebuilt binary
+or an operating-system package.
+
+## Features
+
+- Opaque forwarding for authenticated D-Bus frames.
+- Filtered forwarding with name visibility, access levels, method-call rules,
+  and broadcast-signal rules.
+- Routing across multiple Unix D-Bus backends, with aliases and a merged
+  client-visible bus view.
+- Optional dynamic authorization through a local Unix `SOCK_SEQPACKET`
+  service.
+- Pathname, inherited-FD, and systemd socket-activated listeners.
+- D-Bus Unix file-descriptor forwarding when both sides negotiate it.
+- Bounded message, queue, connection, reply, and descriptor resources.
+- Text or JSON diagnostic logging with selectable event categories.
+
+## Requirements
+
+- Rust 1.85 or newer and Cargo. The workspace uses Rust 2024.
+- A Unix-like operating system with Unix-domain stream sockets.
+- A D-Bus backend reachable over a Unix socket. Linux abstract Unix sockets
+  are also supported.
+
+Some features are platform-specific. Peer-credential authentication and
+abstract Unix socket addresses are supported on Linux. Systemd listener mode
+requires systemd socket activation.
+
+The proxy accepts Unix D-Bus backend endpoints using `unix:path=...` and, on
+Linux, `unix:abstract=...`. Other transports, including TCP endpoints, are not
+used as backends.
+
+## Build and install from source
+
+Clone the repository and build the workspace in release mode:
+
+```sh
+git clone https://github.com/shaogme/xdg-dbus-proxy.git
+cd xdg-dbus-proxy
+cargo build --release --workspace --locked
+```
+
+Cargo writes the executable to `target/release/xdg-dbus-proxy`. Install it for
+the current user:
+
+```sh
+install -Dm755 target/release/xdg-dbus-proxy \
+  "$HOME/.local/bin/xdg-dbus-proxy"
+```
+
+Ensure `$HOME/.local/bin` is on `PATH`, then check the executable:
+
+```sh
+xdg-dbus-proxy --version
+xdg-dbus-proxy --help
+```
+
+To install it system-wide instead, use an appropriate privileged install path:
+
+```sh
+sudo install -Dm755 target/release/xdg-dbus-proxy \
+  /usr/local/bin/xdg-dbus-proxy
+```
+
+## Quick start: opaque proxy
+
+Opaque mode is the default. It relays authenticated D-Bus frames without
+applying name or message policy. Start the proxy in one terminal, using the
+current session bus address and a new socket path in the runtime directory:
+
+```sh
+xdg-dbus-proxy \
+  "$DBUS_SESSION_BUS_ADDRESS" \
+  "$XDG_RUNTIME_DIR/app-bus.sock"
+```
+
+Point a client at the new socket from another terminal:
+
+```sh
+DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/app-bus.sock" \
+  your-dbus-client
+```
+
+Replace `your-dbus-client` with the application or D-Bus tool to run. The
+backend address must identify a Unix D-Bus endpoint supported by the runtime.
+
+## Filtered proxy
+
+Pass `--filter` after an `ADDRESS PATH` pair to enable policy enforcement. A
+filtered positional proxy starts with an empty policy, so grant only the names
+and operations the client needs:
+
+```sh
+xdg-dbus-proxy \
+  "$DBUS_SESSION_BUS_ADDRESS" \
+  "$XDG_RUNTIME_DIR/limited-bus.sock" \
+  --filter \
+  --see=org.example.Status \
+  --call=org.example.Control=org.example.Control1.Reload@/org/example/Control \
+  --broadcast=org.example.Events=org.example.Events1.Changed@/org/example/Events
+```
+
+The options following a pair apply to that pair. Use the resulting socket as a
+client's bus address in the same way as in the opaque example.
+
+Access grants accumulate, and the strongest matching grant wins:
+
+| Level | Effect |
+| --- | --- |
+| `SEE` | Makes names visible and permits relevant read-only name and owner queries. |
+| `TALK` | Adds ordinary calls and signals, subject to applicable message checks. |
+| `OWN` | Adds name ownership operations. |
+
+Name patterns can match one exact well-known name, a dotted namespace such as
+`org.example.*`, or a PID-suffixed name such as `org.example.Worker-*`.
+For access, call, and broadcast policy, the decimal suffix must be a canonical
+positive PID and must equal the backend bus's reported PID for the current
+owner. A missing or unknown owner PID does not satisfy a PID-suffix rule.
+`--call` and `--broadcast` add narrower rules. All fields present in one rule
+must match; repeated rules are alternatives. Broadcast rules also require the
+client to subscribe with a matching D-Bus `AddMatch` rule. `--sloppy-names`
+makes unique names visible to the filtered client.
+
+## JSON configuration
+
+Use `--config=FILE` for named backends, multiple listeners, routing, aliases,
+limits, structured logging, or dynamic policy. JSON configuration is UTF-8,
+versioned, and limited to 4 MiB. The loader rejects unknown fields, duplicate
+object keys, and invalid references. Every proxy requires a default backend;
+filter-mode proxies also require a `policy` object.
+
+This minimal example exposes one filtered listener and allows a narrow method
+call:
+
+```json
+{
+  "version": 1,
+  "backends": [
+    { "name": "session", "address": "unix:path=/run/user/1000/bus" }
+  ],
+  "proxies": [
+    {
+      "name": "app",
+      "listener": {
+        "kind": "path",
+        "path": "/run/user/1000/app-bus.sock"
+      },
+      "mode": "filter",
+      "default_backend": "session",
+      "policy": {
+        "see": [
+          { "kind": "exact", "base": "org.example.Status" }
+        ],
+        "calls": [
+          {
+            "name": { "kind": "exact", "base": "org.example.Control" },
+            "path": { "kind": "exact", "value": "/org/example/Control" },
+            "interface": "org.example.Control1",
+            "member": "Reload"
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
+Replace the example UID and paths with values for the current user. Save the
+file, for example as `app-proxy.json`, then run:
+
+```sh
+xdg-dbus-proxy --config=app-proxy.json
+```
+
+Listener kinds are `path`, inherited `fd`, and named `systemd` activation.
+Filter proxies can route names to different backends, deny names, and map
+backend names to client-visible aliases. Their routed backends are presented as
+one filtered bus view, with session-scoped unique-name mappings. See the
+[command-line and configuration reference](docs/cli.md) for complete field
+definitions and examples, and the
+[version 1 JSON Schema](docs/schemas/proxy-config-v1.schema.json) for the
+configuration shape.
+
+## Authentication and readiness
+
+The default `auth_identity` is `proxy`: the proxy authenticates to its backend
+as its effective user. With `auth_identity=peer`, the proxy uses the accepted
+client connection's kernel-reported identity; this is Linux-only and fails
+closed if credentials cannot be obtained or relayed.
+
+The global `--fd=FD` option writes one readiness byte after listeners and
+required filtered-backend owner monitors are ready. The process exits when the
+other end of that descriptor closes. It can be used by a supervisor as both a
+readiness notification and a lifetime channel. The process also handles
+`SIGINT` and `SIGTERM`.
+
+For pathname listeners, an existing path is an error by default. The
+`--remove-stale-socket` option permits removal only when the existing entry is
+verified to be a stale socket.
+
+## Project layout
+
+The Rust workspace separates protocol, transport, and policy responsibilities:
+
+| Crate | Responsibility |
+| --- | --- |
+| `dbus-wire` | D-Bus authentication, message framing and decoding, signatures, match rules, and descriptor/frame association. |
+| `proxy-transport` | Unix listeners, activation, peer credentials, descriptor I/O, and bounded pumps. |
+| `proxy-policy` | Name patterns, access rules, routes, aliases, and owner state. |
+| `proxy-runtime` | Reply and serial tracking, dynamic-policy protocol, and virtual multi-backend bus state. |
+| `xdg-dbus-proxy` | CLI and JSON config, runtime lifecycle, filtering pipeline, and logging. |
+
+The implementation and policy model are described in the
+[system design document](docs/design.md). The repository also includes a
+[manual page](man/xdg-dbus-proxy.1) and
+[systemd socket activation examples](examples/systemd/).
+
+## Development
+
+Run the Rust unit tests with:
+
+```sh
+cargo test --workspace
+```
+
+The end-to-end test harness is in `tests/`; it uses Nix to provide its test
+environment. See `tests/run.sh` for the available suites.
+
+## License
+
+The project is licensed under the project-specific **Permissive No-Anthropic
+License** (`LicenseRef-NoAnthropic-1.0`). Read the full [LICENSE](LICENSE) for
+the rights, conditions, exclusions, and redistribution requirements.

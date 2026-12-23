@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "backends": [
+    { "name": "session", "address": "unix:path=/run/user/1000/bus" }
+  ],
+  "proxies": [
+    {
+      "name": "portal",
+      "listener": { "kind": "systemd", "fd_name": "proxy" },
+      "mode": "filter",
+      "default_backend": "session",
+      "log": {
+        "level": "info",
+        "format": "json",
+        "events": ["lifecycle", "connection", "authentication", "routing", "policy"]
+      },
+      "policy": {
+        "talk": [
+          { "kind": "exact", "base": "org.freedesktop.portal.Desktop" }
+        ]
+      }
+    }
+  ]
+}

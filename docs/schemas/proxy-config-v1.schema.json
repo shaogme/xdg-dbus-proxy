@@ -1,0 +1,321 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xdg-dbus-proxy.invalid/schemas/proxy-config-v1.schema.json",
+  "title": "xdg-dbus-proxy configuration v1",
+  "description": "Versioned JSON configuration. Runtime checks still validate references and platform-specific constraints.",
+  "type": "object",
+  "required": ["version", "backends", "proxies"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "backends": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/backend" }
+    },
+    "proxies": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/proxy" }
+    },
+    "limits": { "$ref": "#/$defs/limits" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+    },
+    "busName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 255,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)+$"
+    },
+    "interfaceName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 255,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"
+    },
+    "memberName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "objectPath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(/([A-Za-z0-9_]+(/[A-Za-z0-9_]+)*)?)$"
+    },
+    "namePattern": {
+      "description": "The pid_suffix kind is a name-shape match for routes and denies. In access, call, and broadcast policy, it authorizes only a positive canonical decimal suffix equal to the current owner's PID reported by the selected backend; unknown owner PID data does not match.",
+      "type": "object",
+      "required": ["kind", "base"],
+      "properties": {
+        "kind": { "description": "pid_suffix policy rules require backend-confirmed owner PID identity; route and deny rules use the name shape for destination selection.", "enum": ["exact", "namespace", "pid_suffix"] },
+        "base": { "$ref": "#/$defs/busName" }
+      },
+      "additionalProperties": false
+    },
+    "pathPattern": {
+      "type": "object",
+      "required": ["kind", "value"],
+      "properties": {
+        "kind": { "enum": ["exact", "namespace"] },
+        "value": { "$ref": "#/$defs/objectPath" }
+      },
+      "additionalProperties": false
+    },
+    "backend": {
+      "type": "object",
+      "required": ["name", "address"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "address": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "listener": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "path"],
+          "properties": {
+            "kind": { "const": "path" },
+            "path": { "type": "string", "minLength": 1 },
+            "remove_stale_socket": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "fd"],
+          "properties": {
+            "kind": { "const": "fd" },
+            "fd": { "type": "integer", "minimum": 0, "maximum": 2147483647 }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "fd_name"],
+          "properties": {
+            "kind": { "const": "systemd" },
+            "fd_name": { "type": "string", "minLength": 1 }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "callRule": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "$ref": "#/$defs/namePattern" },
+        "path": { "$ref": "#/$defs/pathPattern" },
+        "interface": { "$ref": "#/$defs/interfaceName" },
+        "member": { "$ref": "#/$defs/memberName" },
+        "return_signature": { "type": "string", "maxLength": 255 },
+        "arguments": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/bodyPredicate" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "broadcastRule": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "$ref": "#/$defs/namePattern" },
+        "path": { "$ref": "#/$defs/pathPattern" },
+        "interface": { "$ref": "#/$defs/interfaceName" },
+        "member": { "$ref": "#/$defs/memberName" }
+      },
+      "additionalProperties": false
+    },
+    "bodyPredicate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["index", "signature", "equals"],
+          "properties": {
+            "index": { "type": "integer", "minimum": 0, "maximum": 254 },
+            "signature": { "enum": ["s", "o", "g", "b", "y", "n", "q", "i", "u", "x", "t"] },
+            "equals": { "type": ["string", "boolean", "integer"] }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["index", "signature", "range"],
+          "properties": {
+            "index": { "type": "integer", "minimum": 0, "maximum": 254 },
+            "signature": { "enum": ["y", "n", "q", "i", "u", "x", "t"] },
+            "range": {
+              "type": "object",
+              "required": ["min", "max"],
+              "properties": {
+                "min": { "type": "integer" },
+                "max": { "type": "integer" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "see": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
+        "talk": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
+        "own": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
+        "calls": { "type": "array", "items": { "$ref": "#/$defs/callRule" } },
+        "broadcasts": { "type": "array", "items": { "$ref": "#/$defs/broadcastRule" } }
+      },
+      "additionalProperties": false
+    },
+    "route": {
+      "type": "object",
+      "required": ["name", "backend"],
+      "properties": {
+        "name": { "$ref": "#/$defs/namePattern" },
+        "backend": { "$ref": "#/$defs/identifier" }
+      },
+      "additionalProperties": false
+    },
+    "alias": {
+      "type": "object",
+      "required": ["backend", "source", "visible"],
+      "properties": {
+        "backend": { "$ref": "#/$defs/identifier" },
+        "source": { "$ref": "#/$defs/busName" },
+        "visible": { "$ref": "#/$defs/busName" }
+      },
+      "additionalProperties": false
+    },
+    "dynamicPolicy": {
+      "type": "object",
+      "required": ["socket_path", "timeout_ms"],
+      "properties": {
+        "socket_path": { "type": "string", "minLength": 1 },
+        "timeout_ms": { "type": "integer", "minimum": 1 },
+        "allowed_uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "max_frame_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 134217728
+        }
+      },
+      "additionalProperties": false
+    },
+    "logConfig": {
+      "type": "object",
+      "required": ["level", "format", "events"],
+      "properties": {
+        "level": { "enum": ["error", "warn", "info", "debug", "trace"] },
+        "format": { "enum": ["text", "json"] },
+        "events": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["lifecycle", "connection", "authentication", "routing", "policy", "message"]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "proxy": {
+      "type": "object",
+      "required": ["name", "listener", "mode"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "listener": { "$ref": "#/$defs/listener" },
+        "mode": { "enum": ["opaque", "filter"] },
+        "default_backend": { "$ref": "#/$defs/identifier" },
+        "routes": {
+          "description": "Filter routes may target distinct physical backends; the runtime merges their visible bus name view. Opaque mode rejects routes.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/route" }
+        },
+        "deny": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
+        "aliases": { "type": "array", "items": { "$ref": "#/$defs/alias" } },
+        "policy": { "$ref": "#/$defs/policy" },
+        "auth_identity": { "enum": ["proxy", "peer"] },
+        "log": { "$ref": "#/$defs/logConfig" },
+        "sloppy_names": { "type": "boolean" },
+        "dynamic_policy": { "$ref": "#/$defs/dynamicPolicy" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "mode": { "const": "opaque" } },
+            "required": ["mode"]
+          },
+          "then": {
+            "required": ["default_backend"],
+            "properties": {
+              "routes": { "maxItems": 0 },
+              "deny": { "maxItems": 0 },
+              "aliases": { "maxItems": 0 }
+            },
+            "not": {
+              "anyOf": [
+                { "required": ["policy"] },
+                { "required": ["dynamic_policy"] }
+              ]
+            }
+          },
+          "else": { "required": ["policy", "default_backend"] }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "positiveInteger": { "type": "integer", "minimum": 1 },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "max_connections": { "$ref": "#/$defs/positiveInteger" },
+        "max_names_per_backend": { "$ref": "#/$defs/positiveInteger" },
+        "max_message_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 134217728
+        },
+        "max_fds_per_message": { "$ref": "#/$defs/positiveInteger" },
+        "max_queued_fds_per_session": {
+          "description": "Per-session total of input ancillary bundles, the frame being processed, output queues, and backend fanout copies.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "max_queued_bytes_per_direction": { "$ref": "#/$defs/positiveInteger" },
+        "max_total_queued_bytes": {
+          "description": "Per-session estimate includes output queue limits, one maximum input frame buffer per stream, and one in-flight read chunk per input stream.",
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "max_pending_replies_per_session": { "$ref": "#/$defs/positiveInteger" },
+        "max_args_bytes": { "$ref": "#/$defs/positiveInteger" },
+        "max_args_count": { "$ref": "#/$defs/positiveInteger" },
+        "max_auth_line_bytes": { "$ref": "#/$defs/positiveInteger" },
+        "max_auth_buffer_bytes": {
+          "description": "Must be at least max_auth_line_bytes plus two bytes for CRLF.",
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "auth_timeout_ms": { "$ref": "#/$defs/positiveInteger" },
+        "reply_timeout_ms": {
+          "description": "Shared deadline for each filtered reply and the complete owner tracker initialization. Defaults to 300000 ms.",
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "policy_timeout_ms": { "$ref": "#/$defs/positiveInteger" },
+        "drain_timeout_ms": { "$ref": "#/$defs/positiveInteger" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,1210 @@
+mod log_config;
+
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::{Formatter, Result as FmtResult},
+    fs,
+    io::Error as IoError,
+    mem::zeroed,
+    os::fd::RawFd,
+    path::Path,
+    time::Duration,
+};
+
+use dbus_wire::MAX_MESSAGE_BYTES;
+use libc::{S_IFMT, S_IFSOCK, fstat, stat};
+use proxy_policy::{
+    AccessLevel, AliasSpec, BodyPredicate, BroadcastRule, MessageRule, NamePattern,
+    NamePatternKind, PathPattern, PathPatternKind, Policy, PredicateValue, RouteRule, Router,
+};
+use proxy_runtime::DynamicPolicyConfig;
+use proxy_transport::{MAX_ANCILLARY_READ_BYTES, MAX_QUEUED_FDS};
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error as DeError, MapAccess, SeqAccess, Visitor},
+};
+use serde_json::{Map, Number, Value, from_slice, from_value};
+
+use crate::runtime::{ListenerPlan, ProxyPlan, RunPlan, Runtime, RuntimeLimits};
+use log_config::LogFile;
+
+const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackendFile {
+    name: String,
+    address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+enum ListenerFile {
+    #[serde(rename = "path")]
+    Path {
+        path: String,
+        #[serde(default)]
+        remove_stale_socket: bool,
+    },
+    #[serde(rename = "fd")]
+    Fd { fd: u32 },
+    #[serde(rename = "systemd")]
+    Systemd { fd_name: String },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ModeFile {
+    Opaque,
+    Filter,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NamePatternKindFile {
+    Exact,
+    Namespace,
+    PidSuffix,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PathPatternKindFile {
+    Exact,
+    Namespace,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AliasFile {
+    backend: String,
+    source: String,
+    visible: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeFile {
+    min: i128,
+    max: i128,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DynamicPolicyFile {
+    socket_path: String,
+    timeout_ms: u64,
+    allowed_uid: Option<u32>,
+    max_frame_bytes: Option<usize>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsFile {
+    max_connections: Option<usize>,
+    max_names_per_backend: Option<usize>,
+    max_message_bytes: Option<usize>,
+    max_fds_per_message: Option<usize>,
+    max_queued_fds_per_session: Option<usize>,
+    max_queued_bytes_per_direction: Option<usize>,
+    max_total_queued_bytes: Option<usize>,
+    max_pending_replies_per_session: Option<usize>,
+    max_args_bytes: Option<usize>,
+    max_args_count: Option<usize>,
+    max_auth_line_bytes: Option<usize>,
+    max_auth_buffer_bytes: Option<usize>,
+    auth_timeout_ms: Option<u64>,
+    reply_timeout_ms: Option<u64>,
+    policy_timeout_ms: Option<u64>,
+    drain_timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamePatternFile {
+    kind: NamePatternKindFile,
+    base: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PathPatternFile {
+    kind: PathPatternKindFile,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RouteFile {
+    name: NamePatternFile,
+    backend: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum BodyPredicateFile {
+    Equals {
+        index: u16,
+        signature: char,
+        equals: Value,
+    },
+    Range {
+        index: u16,
+        signature: char,
+        range: RangeFile,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallRuleFile {
+    name: NamePatternFile,
+    path: Option<PathPatternFile>,
+    interface: Option<String>,
+    member: Option<String>,
+    return_signature: Option<String>,
+    #[serde(default)]
+    arguments: Vec<BodyPredicateFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BroadcastRuleFile {
+    name: NamePatternFile,
+    path: Option<PathPatternFile>,
+    interface: Option<String>,
+    member: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyFile {
+    #[serde(default)]
+    see: Vec<NamePatternFile>,
+    #[serde(default)]
+    talk: Vec<NamePatternFile>,
+    #[serde(default)]
+    own: Vec<NamePatternFile>,
+    #[serde(default)]
+    calls: Vec<CallRuleFile>,
+    #[serde(default)]
+    broadcasts: Vec<BroadcastRuleFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProxyFile {
+    name: String,
+    listener: ListenerFile,
+    mode: ModeFile,
+    default_backend: Option<String>,
+    #[serde(default)]
+    routes: Vec<RouteFile>,
+    #[serde(default)]
+    deny: Vec<NamePatternFile>,
+    #[serde(default)]
+    aliases: Vec<AliasFile>,
+    policy: Option<PolicyFile>,
+    auth_identity: Option<String>,
+    #[serde(default, deserialize_with = "log_config::LogFile::deserialize")]
+    log: Option<LogFile>,
+    #[serde(default)]
+    sloppy_names: bool,
+    dynamic_policy: Option<DynamicPolicyFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigFile {
+    version: u32,
+    backends: Vec<BackendFile>,
+    proxies: Vec<ProxyFile>,
+    limits: Option<LimitsFile>,
+}
+
+enum StrictValue {
+    Null,
+    Bool(bool),
+    Number(Number),
+    String(String),
+    Array(Vec<StrictValue>),
+    Object(Map<String, Value>),
+}
+
+struct StrictValueVisitor;
+
+pub(crate) struct Config;
+
+impl Config {
+    pub(crate) fn load(path: &Path) -> Result<RunPlan, String> {
+        let bytes = fs::read(path).map_err(|error| format!("cannot read config: {error}"))?;
+        if bytes.len() > MAX_CONFIG_BYTES {
+            return Err("configuration exceeds the 4 MiB input limit".to_owned());
+        }
+        Self::parse(&bytes)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<RunPlan, String> {
+        let strict = from_slice::<StrictValue>(bytes)
+            .map_err(|error| format!("invalid JSON configuration: {error}"))?;
+        let value = strict.into_value();
+        let config = from_value::<ConfigFile>(value)
+            .map_err(|error| format!("invalid configuration shape: {error}"))?;
+        validate_config(config)
+    }
+}
+
+impl<'de> Deserialize<'de> for StrictValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(StrictValueVisitor)
+    }
+}
+
+impl StrictValue {
+    fn into_value(self) -> Value {
+        match self {
+            Self::Null => Value::Null,
+            Self::Bool(value) => Value::Bool(value),
+            Self::Number(value) => Value::Number(value),
+            Self::String(value) => Value::String(value),
+            Self::Array(values) => {
+                Value::Array(values.into_iter().map(StrictValue::into_value).collect())
+            }
+            Self::Object(values) => Value::Object(values),
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for StrictValueVisitor {
+    type Value = StrictValue;
+
+    fn expecting(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+        formatter.write_str("a JSON value with unique object keys")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(StrictValue::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(StrictValue::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(StrictValue::Number(Number::from(value)))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(StrictValue::Number(Number::from(value)))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+    where
+        E: DeError,
+    {
+        Number::from_f64(value)
+            .map(StrictValue::Number)
+            .ok_or_else(|| E::custom("JSON number is not finite"))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(StrictValue::String(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+        Ok(StrictValue::String(value))
+    }
+
+    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut values = Vec::new();
+        while let Some(value) = sequence.next_element::<StrictValue>()? {
+            values.push(value);
+        }
+        Ok(StrictValue::Array(values))
+    }
+
+    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut map = map;
+        let mut values = Map::new();
+        let mut seen = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key.clone()) {
+                return Err(A::Error::custom(format!("duplicate object key: {key}")));
+            }
+            let value = map.next_value::<StrictValue>()?.into_value();
+            values.insert(key, value);
+        }
+        Ok(StrictValue::Object(values))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(StrictValue::Null)
+    }
+}
+
+fn validate_config(config: ConfigFile) -> Result<RunPlan, String> {
+    if config.version != 1 {
+        return Err("configuration version must be 1".to_owned());
+    }
+    if config.backends.is_empty() || config.proxies.is_empty() {
+        return Err("configuration needs at least one backend and one proxy".to_owned());
+    }
+    let mut backend_addresses = HashMap::new();
+    for backend in config.backends {
+        validate_identifier(&backend.name, "backend")?;
+        Runtime::validate_backend_address(&backend.address)
+            .map_err(|error| format!("backend {} has an invalid address: {error}", backend.name))?;
+        if backend_addresses
+            .insert(backend.name.clone(), backend.address)
+            .is_some()
+        {
+            return Err(format!("duplicate backend name: {}", backend.name));
+        }
+    }
+    let (limits, total_queued_bytes) = parse_limits(config.limits.unwrap_or_default())?;
+    let mut proxy_names = HashSet::new();
+    let mut listener_paths = HashSet::new();
+    let mut listener_fds = HashSet::new();
+    let mut listener_sockets = HashSet::new();
+    let mut systemd_names = HashSet::new();
+    let mut proxies = Vec::with_capacity(config.proxies.len());
+    for proxy in config.proxies {
+        validate_identifier(&proxy.name, "proxy")?;
+        if !proxy_names.insert(proxy.name.clone()) {
+            return Err(format!("duplicate proxy name: {}", proxy.name));
+        }
+        let logging = LogFile::normalize(&proxy.name, proxy.log)?;
+        let listener = convert_listener(
+            proxy.listener,
+            &mut listener_paths,
+            &mut listener_fds,
+            &mut listener_sockets,
+            &mut systemd_names,
+        )?;
+        let filter = matches!(proxy.mode, ModeFile::Filter);
+        if filter && proxy.policy.is_none() {
+            return Err(format!("filter proxy {} requires a policy", proxy.name));
+        }
+        if !filter && (proxy.policy.is_some() || proxy.dynamic_policy.is_some()) {
+            return Err(format!("opaque proxy {} cannot define policy", proxy.name));
+        }
+        let default_backend = proxy.default_backend.clone();
+        let has_routing_rules =
+            !proxy.routes.is_empty() || !proxy.deny.is_empty() || !proxy.aliases.is_empty();
+        if let Some(name) = default_backend.as_ref() {
+            if !backend_addresses.contains_key(name) {
+                return Err(format!("proxy {} uses unknown backend {name}", proxy.name));
+            }
+        }
+        let routes = proxy
+            .routes
+            .into_iter()
+            .map(|route| {
+                Ok(RouteRule::new(
+                    convert_name_pattern(route.name)?,
+                    route.backend,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let deny = proxy
+            .deny
+            .into_iter()
+            .map(convert_name_pattern)
+            .collect::<Result<Vec<_>, _>>()?;
+        let aliases = proxy
+            .aliases
+            .into_iter()
+            .map(|alias| AliasSpec::new(alias.backend, alias.source, alias.visible))
+            .collect::<Vec<_>>();
+        let router = Router::new(
+            backend_addresses.keys().cloned(),
+            default_backend.clone(),
+            routes,
+            deny,
+            aliases,
+        )
+        .map_err(|error| format!("proxy {} has invalid routing: {error:?}", proxy.name))?;
+        if matches!(proxy.mode, ModeFile::Opaque) && default_backend.is_none() {
+            return Err(format!(
+                "opaque proxy {} requires a default backend",
+                proxy.name
+            ));
+        }
+        if matches!(proxy.mode, ModeFile::Opaque) && has_routing_rules {
+            return Err(format!(
+                "opaque proxy {} has routing rules that the current session runtime cannot apply",
+                proxy.name
+            ));
+        }
+        if filter && default_backend.is_none() {
+            return Err(format!(
+                "filter proxy {} requires a default_backend",
+                proxy.name
+            ));
+        }
+        let policy = proxy
+            .policy
+            .map(|policy| convert_policy(policy, proxy.sloppy_names))
+            .transpose()?
+            .unwrap_or_else(|| Policy::new(proxy.sloppy_names));
+        let dynamic_policy = proxy
+            .dynamic_policy
+            .map(|dynamic| {
+                let timeout = Duration::from_millis(dynamic.timeout_ms);
+                let maximum = dynamic.max_frame_bytes.unwrap_or(MAX_MESSAGE_BYTES);
+                DynamicPolicyConfig::new(dynamic.socket_path, dynamic.allowed_uid, timeout, maximum)
+                    .and_then(|config| config.with_timeout_cap(limits.values().policy_timeout))
+                    .map_err(|error| {
+                        format!("proxy {} has invalid dynamic policy: {error:?}", proxy.name)
+                    })
+            })
+            .transpose()?;
+        let auth_identity = proxy.auth_identity.unwrap_or_else(|| String::from("proxy"));
+        if !matches!(auth_identity.as_str(), "proxy" | "peer") {
+            return Err(format!("proxy {} has invalid auth_identity", proxy.name));
+        }
+        if let Some(backend) = default_backend {
+            let address = backend_addresses
+                .get(&backend)
+                .ok_or_else(|| format!("proxy {} uses unknown backend {backend}", proxy.name))?
+                .clone();
+            proxies.push(ProxyPlan {
+                proxy_name: proxy.name,
+                address,
+                backend_addresses: backend_addresses.clone(),
+                listener,
+                filter,
+                logging,
+                auth_identity,
+                policy,
+                router,
+                dynamic_policy,
+            });
+        } else {
+            return Err(format!(
+                "proxy {} requires default_backend in this runtime",
+                proxy.name
+            ));
+        }
+    }
+    let maximum_output_streams = proxies
+        .iter()
+        .map(|proxy| {
+            if proxy.filter {
+                proxy
+                    .router
+                    .backend_names()
+                    .count()
+                    .checked_add(1)
+                    .ok_or_else(|| "proxy output stream count overflows".to_owned())
+            } else {
+                Ok(2)
+            }
+        })
+        .collect::<Result<Vec<_>, String>>()?
+        .into_iter()
+        .max()
+        .unwrap_or(2);
+    let limits = apply_total_queue_budget(limits, total_queued_bytes, maximum_output_streams)?;
+    Ok(RunPlan {
+        readiness_fd: None,
+        proxies,
+        limits,
+    })
+}
+
+fn convert_listener(
+    listener: ListenerFile,
+    paths: &mut HashSet<String>,
+    fds: &mut HashSet<u32>,
+    sockets: &mut HashSet<(u64, u64)>,
+    systemd_names: &mut HashSet<String>,
+) -> Result<ListenerPlan, String> {
+    match listener {
+        ListenerFile::Path {
+            path,
+            remove_stale_socket,
+        } => {
+            if path.is_empty() {
+                return Err("listener path must not be empty".to_owned());
+            }
+            if !paths.insert(path.clone()) {
+                return Err(format!("duplicate listener path: {path}"));
+            }
+            Ok(ListenerPlan::Path {
+                path: path.into(),
+                remove_stale_socket,
+            })
+        }
+        ListenerFile::Fd { fd } => {
+            if !fds.insert(fd) {
+                return Err(format!("duplicate listener FD: {fd}"));
+            }
+            let descriptor = i32::try_from(fd)
+                .map_err(|_| "listener FD exceeds the platform descriptor range".to_owned())?;
+            if let Some(identity) = listener_socket_identity(descriptor)?
+                && !sockets.insert(identity)
+            {
+                return Err(
+                    "duplicate listener socket: multiple FDs refer to the same socket".to_owned(),
+                );
+            }
+            Ok(ListenerPlan::Fd { descriptor })
+        }
+        ListenerFile::Systemd { fd_name } => {
+            if fd_name.is_empty() || !systemd_names.insert(fd_name.clone()) {
+                return Err("systemd listener names must be non-empty and unique".to_owned());
+            }
+            Ok(ListenerPlan::Systemd { fd_name })
+        }
+    }
+}
+
+fn listener_socket_identity(descriptor: RawFd) -> Result<Option<(u64, u64)>, String> {
+    let mut status = unsafe { zeroed::<stat>() };
+    if unsafe { fstat(descriptor, &mut status) } < 0 {
+        return Err(format!(
+            "listener FD {descriptor} is invalid: {}",
+            IoError::last_os_error()
+        ));
+    }
+    if status.st_mode & S_IFMT != S_IFSOCK {
+        return Ok(None);
+    }
+    Ok(Some((status.st_dev as u64, status.st_ino as u64)))
+}
+
+fn convert_policy(policy: PolicyFile, sloppy_names: bool) -> Result<Policy, String> {
+    let mut result = Policy::new(sloppy_names);
+    for pattern in policy.see {
+        result.add_access(AccessLevel::See, convert_name_pattern(pattern)?);
+    }
+    for pattern in policy.talk {
+        result.add_access(AccessLevel::Talk, convert_name_pattern(pattern)?);
+    }
+    for pattern in policy.own {
+        result.add_access(AccessLevel::Own, convert_name_pattern(pattern)?);
+    }
+    for call in policy.calls {
+        result.add_call_rule(convert_call_rule(call)?);
+    }
+    for broadcast in policy.broadcasts {
+        let rule = MessageRule::new(
+            convert_name_pattern(broadcast.name)?,
+            broadcast.path.map(convert_path_pattern).transpose()?,
+            broadcast.interface,
+            broadcast.member,
+        )
+        .map_err(|error| format!("invalid broadcast rule: {error:?}"))?;
+        result.add_broadcast_rule(BroadcastRule::new(rule));
+    }
+    Ok(result)
+}
+
+fn convert_call_rule(call: CallRuleFile) -> Result<MessageRule, String> {
+    let rule = MessageRule::new(
+        convert_name_pattern(call.name)?,
+        call.path.map(convert_path_pattern).transpose()?,
+        call.interface,
+        call.member,
+    )
+    .map_err(|error| format!("invalid call rule: {error:?}"))?;
+    let arguments = call
+        .arguments
+        .into_iter()
+        .map(convert_body_predicate)
+        .collect::<Result<Vec<_>, _>>()?;
+    rule.with_arguments(arguments, call.return_signature)
+        .map_err(|error| format!("invalid call rule: {error:?}"))
+}
+
+fn convert_body_predicate(predicate: BodyPredicateFile) -> Result<BodyPredicate, String> {
+    match predicate {
+        BodyPredicateFile::Equals {
+            index,
+            signature,
+            equals,
+        } => {
+            let index = convert_body_predicate_index(index)?;
+            let value = match (signature, equals) {
+                ('s' | 'o' | 'g', Value::String(value)) => PredicateValue::String(value),
+                ('b', Value::Bool(value)) => PredicateValue::Boolean(value),
+                ('y' | 'n' | 'q' | 'i' | 'u' | 'x' | 't', Value::Number(value)) => {
+                    let integer = number_to_i128(&value)
+                        .ok_or_else(|| "body predicate integer is out of range".to_owned())?;
+                    PredicateValue::Integer(integer)
+                }
+                _ => return Err("body predicate value does not match its signature".to_owned()),
+            };
+            BodyPredicate::equals(index, signature, value)
+                .map_err(|error| format!("invalid body predicate: {error:?}"))
+        }
+        BodyPredicateFile::Range {
+            index,
+            signature,
+            range,
+        } => {
+            let index = convert_body_predicate_index(index)?;
+            BodyPredicate::range(index, signature, range.min, range.max)
+                .map_err(|error| format!("invalid body predicate range: {error:?}"))
+        }
+    }
+}
+
+fn convert_body_predicate_index(index: u16) -> Result<u8, String> {
+    if index > 254 {
+        return Err("body predicate index must be between 0 and 254".to_owned());
+    }
+    u8::try_from(index).map_err(|_| "body predicate index must be between 0 and 254".to_owned())
+}
+
+fn convert_name_pattern(pattern: NamePatternFile) -> Result<NamePattern, String> {
+    let kind = match pattern.kind {
+        NamePatternKindFile::Exact => NamePatternKind::Exact,
+        NamePatternKindFile::Namespace => NamePatternKind::Namespace,
+        NamePatternKindFile::PidSuffix => NamePatternKind::PidSuffix,
+    };
+    NamePattern::new(kind, pattern.base).map_err(|error| format!("invalid name pattern: {error:?}"))
+}
+
+fn convert_path_pattern(pattern: PathPatternFile) -> Result<PathPattern, String> {
+    let kind = match pattern.kind {
+        PathPatternKindFile::Exact => PathPatternKind::Exact,
+        PathPatternKindFile::Namespace => PathPatternKind::Namespace,
+    };
+    PathPattern::new(kind, pattern.value)
+        .map_err(|error| format!("invalid path pattern: {error:?}"))
+}
+
+fn parse_limits(limits: LimitsFile) -> Result<(RuntimeLimits, Option<usize>), String> {
+    let mut parsed = RuntimeLimits::default().values();
+    if let Some(value) = limits.max_connections {
+        parsed.max_connections = positive(value, "max_connections")?;
+    }
+    if let Some(value) = limits.max_names_per_backend {
+        parsed.max_names_per_backend = positive(value, "max_names_per_backend")?;
+    }
+    if let Some(value) = limits.max_message_bytes {
+        parsed.max_message_bytes = positive(value, "max_message_bytes")?;
+        if parsed.max_message_bytes > MAX_MESSAGE_BYTES {
+            return Err("max_message_bytes exceeds the D-Bus message limit".to_owned());
+        }
+    }
+    if let Some(value) = limits.max_fds_per_message {
+        parsed.max_fds_per_message = positive(value, "max_fds_per_message")?;
+        if parsed.max_fds_per_message > 253 {
+            return Err("max_fds_per_message exceeds the SCM_RIGHTS limit".to_owned());
+        }
+    }
+    if let Some(value) = limits.max_queued_fds_per_session {
+        parsed.max_queued_fds_per_session = positive(value, "max_queued_fds_per_session")?;
+        if parsed.max_queued_fds_per_session < parsed.max_fds_per_message
+            || parsed.max_queued_fds_per_session > MAX_QUEUED_FDS
+        {
+            return Err(
+                "max_queued_fds_per_session must fit one maximum-sized message and stay supported"
+                    .to_owned(),
+            );
+        }
+    }
+    if let Some(value) = limits.max_pending_replies_per_session {
+        parsed.max_pending_replies_per_session =
+            positive(value, "max_pending_replies_per_session")?;
+    }
+    if let Some(value) = limits.max_args_bytes {
+        parsed.max_args_bytes = positive(value, "max_args_bytes")?;
+    }
+    if let Some(value) = limits.max_args_count {
+        parsed.max_args_count = positive(value, "max_args_count")?;
+    }
+    if let Some(value) = limits.max_queued_bytes_per_direction {
+        parsed.max_queued_bytes_per_direction = positive(value, "max_queued_bytes_per_direction")?;
+        if parsed.max_queued_bytes_per_direction < parsed.max_message_bytes {
+            return Err("queued byte limit must fit one maximum-sized message".to_owned());
+        }
+    }
+    if let Some(value) = limits.auth_timeout_ms {
+        parsed.auth_timeout = Duration::from_millis(positive_u64(value, "auth_timeout_ms")?);
+    }
+    if let Some(value) = limits.reply_timeout_ms {
+        parsed.reply_timeout = Duration::from_millis(positive_u64(value, "reply_timeout_ms")?);
+    }
+    if let Some(value) = limits.drain_timeout_ms {
+        parsed.drain_timeout = Duration::from_millis(positive_u64(value, "drain_timeout_ms")?);
+    }
+    if let Some(value) = limits.max_auth_line_bytes {
+        parsed.max_auth_line_bytes = positive(value, "max_auth_line_bytes")?;
+    }
+    if let Some(value) = limits.max_auth_buffer_bytes {
+        parsed.max_auth_buffer_bytes = positive(value, "max_auth_buffer_bytes")?;
+    }
+    let minimum_auth_buffer_bytes = parsed
+        .max_auth_line_bytes
+        .checked_add(2)
+        .ok_or_else(|| "max_auth_line_bytes is too large".to_owned())?;
+    if parsed.max_auth_buffer_bytes < minimum_auth_buffer_bytes {
+        return Err(
+            "max_auth_buffer_bytes must fit max_auth_line_bytes and its CRLF terminator".to_owned(),
+        );
+    }
+    if let Some(value) = limits.policy_timeout_ms {
+        parsed.policy_timeout = Duration::from_millis(positive_u64(value, "policy_timeout_ms")?);
+    }
+    let total_queued_bytes = limits
+        .max_total_queued_bytes
+        .map(|value| positive(value, "max_total_queued_bytes"))
+        .transpose()?;
+    Ok((RuntimeLimits::from_values(parsed), total_queued_bytes))
+}
+
+fn apply_total_queue_budget(
+    limits: RuntimeLimits,
+    total_queued_bytes: Option<usize>,
+    maximum_output_streams: usize,
+) -> Result<RuntimeLimits, String> {
+    let Some(total) = total_queued_bytes else {
+        return Ok(limits);
+    };
+    let mut values = limits.values();
+    let per_connection = values
+        .max_queued_bytes_per_direction
+        .checked_mul(maximum_output_streams)
+        .ok_or_else(|| "total queued byte limit overflows".to_owned())?;
+    let input_bytes_per_stream = values
+        .max_message_bytes
+        .checked_add(MAX_ANCILLARY_READ_BYTES)
+        .ok_or_else(|| "total input buffer limit overflows".to_owned())?;
+    let input_budget = input_bytes_per_stream
+        .checked_mul(maximum_output_streams)
+        .ok_or_else(|| "total input buffer limit overflows".to_owned())?;
+    let per_connection = per_connection
+        .checked_add(input_budget)
+        .ok_or_else(|| "total queued byte limit overflows".to_owned())?;
+    values.max_connections = values.max_connections.min(total / per_connection);
+    if values.max_connections == 0 {
+        return Err(
+            "max_total_queued_bytes cannot hold one proxy session's input and output buffers"
+                .to_owned(),
+        );
+    }
+    Ok(RuntimeLimits::from_values(values))
+}
+
+fn validate_identifier(value: &str, kind: &str) -> Result<(), String> {
+    let mut bytes = value.bytes();
+    if value.len() > 63
+        || !matches!(bytes.next(), Some(first) if first.is_ascii_alphabetic())
+        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return Err(format!("invalid {kind} identifier: {value}"));
+    }
+    Ok(())
+}
+
+fn positive(value: usize, name: &str) -> Result<usize, String> {
+    if value == 0 {
+        Err(format!("{name} must be positive"))
+    } else {
+        Ok(value)
+    }
+}
+
+fn positive_u64(value: u64, name: &str) -> Result<u64, String> {
+    if value == 0 {
+        Err(format!("{name} must be positive"))
+    } else {
+        Ok(value)
+    }
+}
+
+fn number_to_i128(value: &Number) -> Option<i128> {
+    value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        env, fs,
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::net::UnixListener,
+        },
+        process,
+        time::{Duration, SystemTime, UNIX_EPOCH},
+    };
+
+    use libc::{F_DUPFD_CLOEXEC, fcntl};
+
+    use super::Config;
+    use crate::logging::{LogCategory, LogFormat, LogLevel};
+
+    const OPAQUE_CONFIG: &str = r#"{
+        "version": 1,
+        "backends": [{"name": "host", "address": "unix:path=/run/user/1000/bus"}],
+        "proxies": [{
+            "name": "session",
+            "listener": {"kind": "path", "path": "/tmp/session.sock"},
+            "mode": "opaque",
+            "default_backend": "host"
+        }]
+    }"#;
+
+    const FILTER_CONFIG: &str = r#"{
+        "version": 1,
+        "backends": [{"name": "host", "address": "unix:path=/run/user/1000/bus"}],
+        "proxies": [{
+            "name": "session",
+            "listener": {"kind": "path", "path": "/tmp/session.sock"},
+            "mode": "filter",
+            "default_backend": "host",
+            "aliases": [{"backend": "host", "source": "org.example.Service", "visible": "org.example.Visible"}],
+            "policy": {"talk": [{"kind": "exact", "base": "org.example.Visible"}]}
+        }]
+    }"#;
+
+    fn parse_error(config: &str) -> String {
+        match Config::parse(config.as_bytes()) {
+            Ok(_) => panic!("configuration unexpectedly parsed"),
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn validates_minimal_opaque_configuration() {
+        let plan = Config::parse(OPAQUE_CONFIG.as_bytes()).unwrap();
+        assert_eq!(plan.proxies.len(), 1);
+        assert!(!plan.proxies[0].filter);
+        assert!(!plan.proxies[0].logging.has_events());
+    }
+
+    #[test]
+    fn parses_logging_levels_formats_and_categories() {
+        for level in ["error", "warn", "info", "debug", "trace"] {
+            for format in ["text", "json"] {
+                let config = OPAQUE_CONFIG.replace(
+                    "\"mode\": \"opaque\",",
+                    &format!(
+                        "\"mode\": \"opaque\", \"log\": {{\"level\": \"{level}\", \"format\": \"{format}\", \"events\": [\"lifecycle\", \"connection\", \"authentication\", \"routing\", \"policy\", \"message\"]}},"
+                    ),
+                );
+                let plan = Config::parse(config.as_bytes()).unwrap();
+                let logging = &plan.proxies[0].logging;
+                assert_eq!(logging.level(), LogLevel::parse(level).unwrap());
+                assert_eq!(logging.format(), LogFormat::parse(format).unwrap());
+                for category in [
+                    LogCategory::Lifecycle,
+                    LogCategory::Connection,
+                    LogCategory::Authentication,
+                    LogCategory::Routing,
+                    LogCategory::Policy,
+                    LogCategory::Message,
+                ] {
+                    assert!(logging.includes(category));
+                }
+            }
+        }
+        let empty_events = OPAQUE_CONFIG.replace(
+            "\"mode\": \"opaque\",",
+            "\"mode\": \"opaque\", \"log\": {\"level\": \"info\", \"format\": \"text\", \"events\": []},",
+        );
+        assert!(
+            !Config::parse(empty_events.as_bytes()).unwrap().proxies[0]
+                .logging
+                .has_events()
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_logging_values_and_legacy_booleans() {
+        let config_with_log = |log: &str| {
+            OPAQUE_CONFIG.replace(
+                "\"mode\": \"opaque\",",
+                &format!("\"mode\": \"opaque\", \"log\": {log},"),
+            )
+        };
+        for value in ["true", "false", "null"] {
+            assert!(Config::parse(config_with_log(value).as_bytes()).is_err());
+        }
+        assert!(
+            Config::parse(config_with_log("{\"level\":\"info\",\"format\":\"text\"}").as_bytes())
+                .is_err()
+        );
+        assert!(
+            Config::parse(
+                config_with_log(
+                    "{\"level\":\"info\",\"format\":\"text\",\"events\":[],\"extra\":true}"
+                )
+                .as_bytes()
+            )
+            .is_err()
+        );
+        assert!(
+            parse_error(&config_with_log(
+                "{\"level\":\"quiet\",\"format\":\"text\",\"events\":[]}"
+            ))
+            .contains("proxy session log.level")
+        );
+        assert!(
+            parse_error(&config_with_log(
+                "{\"level\":\"info\",\"format\":\"yaml\",\"events\":[]}"
+            ))
+            .contains("proxy session log.format")
+        );
+        assert!(
+            parse_error(&config_with_log(
+                "{\"level\":\"info\",\"format\":\"text\",\"events\":[\"\"]}"
+            ))
+            .contains("empty category")
+        );
+        assert!(
+            parse_error(&config_with_log(
+                "{\"level\":\"info\",\"format\":\"text\",\"events\":[\"unknown\"]}"
+            ))
+            .contains("unknown category")
+        );
+        assert!(
+            parse_error(&config_with_log(
+                "{\"level\":\"info\",\"format\":\"text\",\"events\":[\"message\",\"message\"]}"
+            ))
+            .contains("proxy session log.events contains duplicate category message")
+        );
+    }
+
+    #[test]
+    fn rejects_listener_fds_that_are_duplicates_of_the_same_socket() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = env::temp_dir().join(format!(
+            "xdg-dbus-proxy-duplicate-listener-{}-{unique}.sock",
+            process::id()
+        ));
+        let listener = UnixListener::bind(&path).unwrap();
+        let duplicate = unsafe { fcntl(listener.as_raw_fd(), F_DUPFD_CLOEXEC, 3) };
+        assert!(duplicate >= 0);
+        let duplicate = unsafe { OwnedFd::from_raw_fd(duplicate) };
+        let config = format!(
+            r#"{{
+                "version": 1,
+                "backends": [{{"name": "host", "address": "unix:path=/run/user/1000/bus"}}],
+                "proxies": [
+                    {{"name": "opaque", "listener": {{"kind": "fd", "fd": {}}}, "mode": "opaque", "default_backend": "host"}},
+                    {{"name": "filtered", "listener": {{"kind": "fd", "fd": {}}}, "mode": "filter", "default_backend": "host", "policy": {{}}}}
+                ]
+            }}"#,
+            listener.as_raw_fd(),
+            duplicate.as_raw_fd()
+        );
+
+        assert!(parse_error(&config).contains("same socket"));
+
+        drop(duplicate);
+        drop(listener);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn installs_routes_across_distinct_backend_addresses() {
+        let plan = Config::parse(FILTER_CONFIG.as_bytes()).unwrap();
+        let target = plan.proxies[0]
+            .router
+            .route(Some("org.example.Visible"))
+            .unwrap();
+        assert_eq!(target.backend, "host");
+        assert_eq!(target.destination.as_deref(), Some("org.example.Service"));
+
+        let multiple_backends = FILTER_CONFIG
+            .replace(
+                "\"address\": \"unix:path=/run/user/1000/bus\"}],",
+                "\"address\": \"unix:path=/run/user/1000/bus\"}, {\"name\": \"container\", \"address\": \"unix:path=/run/container/bus\"}],",
+            )
+            .replace(
+                "\"aliases\": [{\"backend\": \"host\", \"source\": \"org.example.Service\", \"visible\": \"org.example.Visible\"}],",
+                "\"routes\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Service\"}, \"backend\": \"container\"}],\n            \"aliases\": [{\"backend\": \"host\", \"source\": \"org.example.Service\", \"visible\": \"org.example.Visible\"}],",
+            );
+        let multi_backend = Config::parse(multiple_backends.as_bytes()).unwrap();
+        assert_eq!(multi_backend.proxies[0].backend_addresses.len(), 2);
+    }
+
+    #[test]
+    fn allows_the_same_alias_source_on_distinct_backends() {
+        let config = r#"{
+            "version": 1,
+            "backends": [
+                {"name": "host", "address": "unix:path=/run/host/bus"},
+                {"name": "container", "address": "unix:path=/run/container/bus"}
+            ],
+            "proxies": [{
+                "name": "session",
+                "listener": {"kind": "path", "path": "/tmp/session.sock"},
+                "mode": "filter",
+                "default_backend": "host",
+                "aliases": [
+                    {"backend": "host", "source": "org.example.Service", "visible": "org.example.HostService"},
+                    {"backend": "container", "source": "org.example.Service", "visible": "org.example.ContainerService"}
+                ],
+                "policy": {}
+            }]
+        }"#;
+
+        let plan = Config::parse(config.as_bytes()).unwrap();
+        let host = plan.proxies[0]
+            .router
+            .route(Some("org.example.HostService"))
+            .unwrap();
+        let container = plan.proxies[0]
+            .router
+            .route(Some("org.example.ContainerService"))
+            .unwrap();
+        assert_eq!(host.backend, "host");
+        assert_eq!(host.destination.as_deref(), Some("org.example.Service"));
+        assert_eq!(container.backend, "container");
+        assert_eq!(
+            container.destination.as_deref(),
+            Some("org.example.Service")
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_json_keys_at_every_object_depth() {
+        let duplicate_top =
+            OPAQUE_CONFIG.replacen("\"version\": 1,", "\"version\": 1, \"version\": 1,", 1);
+        assert!(parse_error(&duplicate_top).contains("duplicate object key"));
+        let duplicate_nested = OPAQUE_CONFIG.replacen(
+            "\"name\": \"host\",",
+            "\"name\": \"host\", \"name\": \"other\",",
+            1,
+        );
+        assert!(parse_error(&duplicate_nested).contains("duplicate object key"));
+    }
+
+    #[test]
+    fn rejects_unknown_fields_invalid_modes_and_missing_defaults() {
+        let unknown = OPAQUE_CONFIG.replacen(
+            "\"mode\": \"opaque\",",
+            "\"mode\": \"opaque\", \"unexpected\": true,",
+            1,
+        );
+        assert!(Config::parse(unknown.as_bytes()).is_err());
+        let missing_default =
+            OPAQUE_CONFIG.replace(",\n            \"default_backend\": \"host\"", "");
+        assert!(Config::parse(missing_default.as_bytes()).is_err());
+        let invalid_mode = OPAQUE_CONFIG.replace("opaque", "pass-through");
+        assert!(Config::parse(invalid_mode.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rejects_predicates_whose_value_type_conflicts_with_the_signature() {
+        let config = OPAQUE_CONFIG
+            .replace("\"mode\": \"opaque\",", "\"mode\": \"filter\",")
+            .replace(
+                "\"default_backend\": \"host\"",
+                "\"default_backend\": \"host\", \"policy\": {\"calls\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Service\"}, \"arguments\": [{\"index\": 0, \"signature\": \"i\", \"equals\": \"1\"}]}]}",
+            );
+        assert!(Config::parse(config.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn body_predicate_indexes_match_the_schema_range() {
+        let config_for_index = |index: usize| {
+            OPAQUE_CONFIG
+                .replace("\"mode\": \"opaque\",", "\"mode\": \"filter\",")
+                .replace(
+                    "\"default_backend\": \"host\"",
+                    &format!(
+                        "\"default_backend\": \"host\", \"policy\": {{\"calls\": [{{\"name\": {{\"kind\": \"exact\", \"base\": \"org.example.Service\"}}, \"arguments\": [{{\"index\": {index}, \"signature\": \"s\", \"equals\": \"value\"}}]}}]}}"
+                    ),
+                )
+        };
+
+        assert!(Config::parse(config_for_index(254).as_bytes()).is_ok());
+        assert!(parse_error(&config_for_index(255)).contains("between 0 and 254"));
+    }
+
+    #[test]
+    fn rejects_unknown_fields_in_each_body_predicate_variant() {
+        let base = OPAQUE_CONFIG
+            .replace("\"mode\": \"opaque\",", "\"mode\": \"filter\",")
+            .replace(
+                "\"default_backend\": \"host\"",
+                "\"default_backend\": \"host\", \"policy\": {\"calls\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Service\"}, \"arguments\": [{\"index\": 0, \"signature\": \"s\", \"equals\": \"value\", \"range\": {\"min\": 0, \"max\": 1}}]}]}",
+            );
+        assert!(Config::parse(base.as_bytes()).is_err());
+
+        let unknown_equals = base.replace(
+            "\"signature\": \"s\", \"equals\": \"value\", \"range\": {\"min\": 0, \"max\": 1}",
+            "\"signature\": \"i\", \"range\": {\"min\": 0, \"max\": 1}, \"equals\": 1",
+        );
+        assert!(Config::parse(unknown_equals.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn applies_runtime_resource_limits_instead_of_ignoring_them() {
+        let config = OPAQUE_CONFIG.replace(
+            "\"version\": 1,",
+            "\"version\": 1, \"limits\": {\"max_connections\": 3, \"max_names_per_backend\": 10, \"max_fds_per_message\": 1, \"max_queued_fds_per_session\": 64, \"max_pending_replies_per_session\": 12, \"max_args_bytes\": 1024, \"max_args_count\": 32, \"max_auth_line_bytes\": 4096, \"max_auth_buffer_bytes\": 8192, \"reply_timeout_ms\": 250, \"policy_timeout_ms\": 300},",
+        );
+        let plan = Config::parse(config.as_bytes()).unwrap();
+        let limits = plan.limits.values();
+        assert_eq!(limits.max_connections, 3);
+        assert_eq!(limits.max_names_per_backend, 10);
+        assert_eq!(limits.max_queued_fds_per_session, 64);
+        assert_eq!(limits.max_pending_replies_per_session, 12);
+        assert_eq!(limits.max_args_bytes, 1024);
+        assert_eq!(limits.max_args_count, 32);
+        assert_eq!(limits.max_auth_line_bytes, 4096);
+        assert_eq!(limits.max_auth_buffer_bytes, 8192);
+        assert_eq!(limits.reply_timeout, Duration::from_millis(250));
+        assert_eq!(limits.policy_timeout, Duration::from_millis(300));
+    }
+
+    #[test]
+    fn total_queue_budget_accounts_for_multi_backend_output_streams() {
+        let single_backend = FILTER_CONFIG.replace(
+            "\"version\": 1,",
+            "\"version\": 1, \"limits\": {\"max_connections\": 10, \"max_message_bytes\": 16, \"max_queued_bytes_per_direction\": 16, \"max_total_queued_bytes\": 100000},",
+        );
+        let single_plan = Config::parse(single_backend.as_bytes()).unwrap();
+        assert_eq!(single_plan.limits.values().max_connections, 3);
+
+        let multi_backend = single_backend.replace(
+            "\"address\": \"unix:path=/run/user/1000/bus\"}],",
+            "\"address\": \"unix:path=/run/user/1000/bus\"}, {\"name\": \"container\", \"address\": \"unix:path=/run/container/bus\"}],",
+        );
+        let multi_plan = Config::parse(multi_backend.as_bytes()).unwrap();
+        assert_eq!(multi_plan.limits.values().max_connections, 2);
+    }
+
+    #[test]
+    fn rejects_an_authentication_buffer_smaller_than_its_line_limit() {
+        let config = OPAQUE_CONFIG.replace(
+            "\"version\": 1,",
+            "\"version\": 1, \"limits\": {\"max_auth_line_bytes\": 8192, \"max_auth_buffer_bytes\": 4096},",
+        );
+        assert!(parse_error(&config).contains("max_auth_buffer_bytes"));
+    }
+
+    #[test]
+    fn rejects_an_authentication_line_limit_that_cannot_fit_its_terminator() {
+        let maximum = usize::MAX;
+        let limits = format!(
+            "\"version\": 1, \"limits\": {{\"max_auth_line_bytes\": {maximum}, \"max_auth_buffer_bytes\": {maximum}}},"
+        );
+        let config = OPAQUE_CONFIG.replace("\"version\": 1,", &limits);
+
+        assert!(parse_error(&config).contains("max_auth_line_bytes is too large"));
+    }
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Filtered D-Bus proxy
+Requires=xdg-dbus-proxy.socket
+After=xdg-dbus-proxy.socket
+
+[Service]
+ExecStart=/usr/bin/xdg-dbus-proxy --config=%h/.config/xdg-dbus-proxy/config.json
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
