@@ -420,6 +420,7 @@ impl MultiFilterProcessor {
             let policy_context = PolicyContext {
                 owners: &owners,
                 client_unique_name: processor.client_unique_name(),
+                client_process_id: processor.client_process_id(),
                 router: None,
                 backend: None,
             };
@@ -770,8 +771,8 @@ mod tests {
 
     use dbus_wire::{BodyValue, ByteOrder, Frame, MatchRule, MessageBuilder, MessageKind};
     use proxy_policy::{
-        AccessLevel, NameOwnerChange, NamePattern, NamePatternKind, Policy, RouteRule, Router,
-        SharedOwnerTracker,
+        AccessLevel, AliasSpec, NameOwnerChange, NamePattern, NamePatternKind, Policy, RouteRule,
+        Router, SharedOwnerTracker,
     };
     use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor};
     use tokio::time::sleep;
@@ -808,6 +809,7 @@ mod tests {
             NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
         );
         FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: backend.to_owned(),
             policy,
             maximum_pending: 8,
@@ -833,6 +835,7 @@ mod tests {
         policy.add_access(AccessLevel::Own, name.clone());
         policy.add_access(AccessLevel::Talk, name);
         FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: backend.to_owned(),
             policy,
             maximum_pending: 8,
@@ -1292,6 +1295,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pid_id_ownership_requests_use_the_same_client_pid_on_each_backend() {
+        struct OwnershipRequest<'a> {
+            serial: u32,
+            visible: &'a str,
+            source: &'a str,
+            backend: &'a str,
+        }
+
+        let host_source = "org.internal.HostWorker-42-1";
+        let host_visible = "org.public.Worker-42-1";
+        let container_source = "org.internal.ContainerWorker-42-2";
+        let container_visible = "org.public.Worker-42-2";
+        let router = Router::new(
+            [String::from("host"), String::from("container")],
+            Some(String::from("host")),
+            Vec::new(),
+            Vec::new(),
+            vec![
+                AliasSpec::new("host", host_source, host_visible),
+                AliasSpec::new("container", container_source, container_visible),
+            ],
+        )
+        .unwrap();
+        let mut policy = Policy::new(false);
+        policy.add_access(
+            AccessLevel::Own,
+            NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
+        );
+        let host_owners = SharedOwnerTracker::new(32).unwrap();
+        let container_owners = SharedOwnerTracker::new(32).unwrap();
+        let processors = ["host", "container"]
+            .into_iter()
+            .map(|backend| {
+                let owners = if backend == "host" {
+                    host_owners.clone()
+                } else {
+                    container_owners.clone()
+                };
+                let processor = FilterProcessor::new(FilterProcessorOptions {
+                    client_process_id: Some(42),
+                    backend: backend.to_owned(),
+                    policy: policy.clone(),
+                    maximum_pending: 8,
+                    reply_timeout: Duration::from_secs(30),
+                    maximum_names: 32,
+                    router: router.clone(),
+                    dynamic_policy: None,
+                    session_id: 0,
+                    logger: LogHandle::disabled("test"),
+                    owners,
+                })
+                .unwrap();
+                (backend.to_owned(), processor)
+            })
+            .collect();
+        let mut multi = MultiFilterProcessor::new(router, processors, 32, 4096).unwrap();
+
+        for request in [
+            OwnershipRequest {
+                serial: 90,
+                visible: host_visible,
+                source: host_source,
+                backend: "host",
+            },
+            OwnershipRequest {
+                serial: 91,
+                visible: container_visible,
+                source: container_source,
+                backend: "container",
+            },
+        ] {
+            let output = multi
+                .process(
+                    FrameDirection::ClientToBackend,
+                    named_management_call(request.serial, "RequestName", request.visible),
+                    Vec::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(output.len(), 1);
+            assert_eq!(
+                output[0].destination(),
+                FrameDestination::BackendAt(multi.backend_indexes[request.backend])
+            );
+            let forwarded = Frame::parse(output[0].bytes().to_vec(), 4096).unwrap();
+            let body = &forwarded.bytes()[forwarded.header().header_len()..];
+            assert_eq!(
+                forwarded
+                    .header()
+                    .decode_body_arguments(body, &[0])
+                    .unwrap(),
+                vec![BodyValue::String(request.source.to_owned())]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn connection_credential_queries_route_by_the_queried_name() {
         let service = NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap();
         let router = Router::new(
@@ -1315,6 +1415,7 @@ mod tests {
                     container_owners.clone()
                 };
                 let processor = FilterProcessor::new(FilterProcessorOptions {
+                    client_process_id: None,
                     backend: backend.to_owned(),
                     policy: policy.clone(),
                     maximum_pending: 8,

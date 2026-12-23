@@ -41,6 +41,28 @@ impl PidPolicyMatcher {
         })
     }
 
+    pub(super) fn requester_process_id(context: PolicyContext<'_>) -> Option<u32> {
+        context
+            .client_process_id
+            .filter(|process_id| *process_id > 0)
+    }
+
+    pub(super) fn process_id_for_source_name(
+        name: &str,
+        context: PolicyContext<'_>,
+    ) -> Option<u32> {
+        let is_current_client = context.client_unique_name.is_some_and(|unique_name| {
+            name == unique_name || context.owners.owner_of(name) == Some(unique_name)
+        });
+        if is_current_client {
+            return Self::requester_process_id(context);
+        }
+        context
+            .owners
+            .process_id_for_name(name)
+            .filter(|process_id| *process_id > 0)
+    }
+
     pub(super) fn matching_call_rules_with_body<'a>(
         policy: &'a Policy,
         name: &str,
@@ -64,9 +86,10 @@ impl PidPolicyMatcher {
                 rule.matches_identity(
                     name,
                     header,
-                    context
-                        .owners
-                        .process_id_for_name(Self::source_name_for_visible(name, context)),
+                    Self::process_id_for_source_name(
+                        Self::source_name_for_visible(name, context),
+                        context,
+                    ),
                 )
             })
             .collect::<Vec<_>>();
@@ -76,7 +99,7 @@ impl PidPolicyMatcher {
                 rule.matches_identity(
                     visible_name,
                     header,
-                    context.owners.process_id_for_name(owned_name),
+                    Self::process_id_for_source_name(owned_name, context),
                 )
             }));
         }

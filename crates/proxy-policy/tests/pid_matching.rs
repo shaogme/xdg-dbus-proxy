@@ -1,14 +1,15 @@
 use dbus_wire::{ByteOrder, Frame, MatchMessage, MatchRule, MessageBuilder, MessageKind};
 use proxy_policy::{
-    AccessLevel, AliasSpec, BodyPredicate, BroadcastRule, MessageRule, NamePattern,
-    NamePatternKind, OwnerTracker, Policy, PolicyContext, PredicateValue, Router,
-    SessionPolicyState,
+    AccessLevel, AliasSpec, BodyPredicate, BroadcastRule, BusManagementCall, ManagementDecision,
+    MessageRule, NamePattern, NamePatternKind, OwnerTracker, Policy, PolicyContext, PredicateValue,
+    Router, SessionPolicyState,
 };
 
 fn context(owners: &OwnerTracker) -> PolicyContext<'_> {
     PolicyContext {
         owners,
         client_unique_name: None,
+        client_process_id: None,
         router: None,
         backend: None,
     }
@@ -27,6 +28,59 @@ fn owners_with_process_id(name: &str, owner: &str, process_id: u32) -> OwnerTrac
         )
         .unwrap();
     owners
+}
+
+fn client_context<'a>(
+    owners: &'a OwnerTracker,
+    client_unique_name: Option<&'a str>,
+    client_process_id: Option<u32>,
+    router: Option<&'a Router>,
+    backend: Option<&'a str>,
+) -> PolicyContext<'a> {
+    PolicyContext {
+        owners,
+        client_unique_name,
+        client_process_id,
+        router,
+        backend,
+    }
+}
+
+fn authorize_ownership(
+    policy: &Policy,
+    member: &str,
+    signature: &str,
+    name: &str,
+    context: PolicyContext<'_>,
+) -> ManagementDecision {
+    let mut body = MessageBuilder::encode_string(name, ByteOrder::Little).unwrap();
+    if signature == "su" {
+        while body.len() % 4 != 0 {
+            body.push(0);
+        }
+        body.extend_from_slice(&0u32.to_le_bytes());
+    }
+    let frame = Frame::parse(
+        MessageBuilder::new(MessageKind::MethodCall, 1, ByteOrder::Little)
+            .path("/org/freedesktop/DBus")
+            .interface("org.freedesktop.DBus")
+            .member(member)
+            .destination("org.freedesktop.DBus")
+            .signature(signature)
+            .body(body)
+            .build()
+            .unwrap(),
+        1024,
+    )
+    .unwrap();
+    let call = BusManagementCall::new(member, signature, Some(name.to_owned()));
+
+    policy.authorize_management_call(
+        frame.header(),
+        &call,
+        &mut SessionPolicyState::default(),
+        context,
+    )
 }
 
 #[test]
@@ -170,6 +224,7 @@ fn aliases_use_the_pid_from_their_source_owner_on_the_target_backend() {
     let host_context = PolicyContext {
         owners: &owners,
         client_unique_name: None,
+        client_process_id: None,
         router: Some(&router),
         backend: Some("host"),
     };
@@ -185,4 +240,216 @@ fn aliases_use_the_pid_from_their_source_owner_on_the_target_backend() {
     assert_eq!(policy.level_for(visible, container_context), None);
     assert!(policy.requires_pid_id_for_backend_name(source, &router, "host"));
     assert!(!policy.requires_pid_id_for_backend_name(source, &router, "container"));
+}
+
+#[test]
+fn request_name_uses_the_authenticated_pid_without_an_owner_entry() {
+    let name = "org.example.Worker-42-1";
+    let pattern = NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap();
+    let mut policy = Policy::new(false);
+    policy.add_access(AccessLevel::Own, pattern);
+    let owners = OwnerTracker::new(8).unwrap();
+    let context = client_context(&owners, Some(":1.5"), Some(42), None, None);
+
+    assert_eq!(
+        authorize_ownership(&policy, "RequestName", "su", name, context),
+        ManagementDecision::Forward {
+            output_signature: "u"
+        }
+    );
+
+    let mut pending = OwnerTracker::new(8).unwrap();
+    pending.begin_snapshot().unwrap();
+    assert_eq!(
+        authorize_ownership(
+            &policy,
+            "RequestName",
+            "su",
+            name,
+            client_context(&pending, Some(":1.5"), Some(42), None, None),
+        ),
+        ManagementDecision::Forward {
+            output_signature: "u"
+        }
+    );
+}
+
+#[test]
+fn request_name_rejects_a_pid_mismatch_even_when_owner_state_disagrees() {
+    let pattern = NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap();
+    let mut policy = Policy::new(false);
+    policy.add_access(AccessLevel::Own, pattern);
+    let unowned = OwnerTracker::new(8).unwrap();
+    let mut pending = OwnerTracker::new(8).unwrap();
+    pending.begin_snapshot().unwrap();
+    let tracked = owners_with_process_id("org.example.Worker-42-1", ":1.9", 42);
+
+    for owners in [&unowned, &pending, &tracked] {
+        assert_eq!(
+            authorize_ownership(
+                &policy,
+                "RequestName",
+                "su",
+                "org.example.Worker-41-1",
+                client_context(owners, Some(":1.5"), Some(42), None, None),
+            ),
+            ManagementDecision::Deny
+        );
+    }
+}
+
+#[test]
+fn current_client_pid_overrides_its_tracked_owner_pid() {
+    let service = "org.example.Worker-42-1";
+    let owners = owners_with_process_id(service, ":1.9", 41);
+    let mut policy = Policy::new(false);
+    policy.add_access(
+        AccessLevel::Talk,
+        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+    );
+    let context = client_context(&owners, Some(":1.9"), Some(42), None, None);
+
+    assert_eq!(policy.level_for(service, context), Some(AccessLevel::Talk));
+}
+
+#[test]
+fn other_clients_continue_to_use_the_owner_tracker_pid() {
+    let service = "org.example.Worker-99-1";
+    let owners = owners_with_process_id(service, ":1.9", 99);
+    let mut policy = Policy::new(false);
+    policy.add_access(
+        AccessLevel::Talk,
+        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+    );
+    let context = client_context(&owners, Some(":1.5"), Some(42), None, None);
+
+    assert_eq!(policy.level_for(service, context), Some(AccessLevel::Talk));
+}
+
+#[test]
+fn aliased_ownership_requests_match_the_visible_name_and_requester_pid() {
+    let source = "org.internal.Worker-42-1";
+    let visible = "org.public.Worker-42-7";
+    let owners = OwnerTracker::new(8).unwrap();
+    let router = Router::new(
+        [String::from("host"), String::from("container")],
+        Some(String::from("host")),
+        Vec::new(),
+        Vec::new(),
+        vec![AliasSpec::new("host", source, visible)],
+    )
+    .unwrap();
+    let mut policy = Policy::new(false);
+    policy.add_access(
+        AccessLevel::Own,
+        NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
+    );
+    let context = client_context(&owners, Some(":1.5"), Some(42), Some(&router), Some("host"));
+
+    assert_eq!(
+        authorize_ownership(&policy, "RequestName", "su", visible, context),
+        ManagementDecision::Forward {
+            output_signature: "u"
+        }
+    );
+    assert_eq!(
+        authorize_ownership(
+            &policy,
+            "RequestName",
+            "su",
+            "org.public.Worker-41-7",
+            context,
+        ),
+        ManagementDecision::Deny
+    );
+}
+
+#[test]
+fn release_name_uses_requester_pid_and_its_single_string_signature() {
+    let mut policy = Policy::new(false);
+    policy.add_access(
+        AccessLevel::Own,
+        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+    );
+    let owners = OwnerTracker::new(8).unwrap();
+    let context = client_context(&owners, Some(":1.5"), Some(42), None, None);
+
+    assert_eq!(
+        authorize_ownership(
+            &policy,
+            "ReleaseName",
+            "s",
+            "org.example.Worker-42-1",
+            context
+        ),
+        ManagementDecision::Forward {
+            output_signature: "u"
+        }
+    );
+    assert_eq!(
+        authorize_ownership(
+            &policy,
+            "ReleaseName",
+            "su",
+            "org.example.Worker-42-1",
+            context
+        ),
+        ManagementDecision::InvalidRequest
+    );
+}
+
+#[test]
+fn missing_or_zero_client_pid_denies_pid_id_but_keeps_exact_and_namespace_own_rules() {
+    let owners = OwnerTracker::new(8).unwrap();
+    let name = "org.example.Worker-42-1";
+    let mut pid_policy = Policy::new(false);
+    pid_policy.add_access(
+        AccessLevel::Own,
+        NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+    );
+
+    for client_process_id in [None, Some(0)] {
+        assert_eq!(
+            authorize_ownership(
+                &pid_policy,
+                "RequestName",
+                "su",
+                name,
+                client_context(&owners, Some(":1.5"), client_process_id, None, None),
+            ),
+            ManagementDecision::Deny
+        );
+    }
+
+    let mut exact_policy = Policy::new(false);
+    exact_policy.add_access(
+        AccessLevel::Own,
+        NamePattern::new(NamePatternKind::Exact, name).unwrap(),
+    );
+    assert!(matches!(
+        authorize_ownership(
+            &exact_policy,
+            "RequestName",
+            "su",
+            name,
+            client_context(&owners, Some(":1.5"), None, None, None),
+        ),
+        ManagementDecision::Forward { .. }
+    ));
+
+    let mut namespace_policy = Policy::new(false);
+    namespace_policy.add_access(
+        AccessLevel::Own,
+        NamePattern::new(NamePatternKind::Namespace, "org.example").unwrap(),
+    );
+    assert!(matches!(
+        authorize_ownership(
+            &namespace_policy,
+            "RequestName",
+            "su",
+            name,
+            client_context(&owners, Some(":1.5"), None, None, None),
+        ),
+        ManagementDecision::Forward { .. }
+    ));
 }

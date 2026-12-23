@@ -109,11 +109,8 @@ impl SessionRunner {
             config.limits.max_auth_line_bytes,
             config.limits.max_auth_buffer_bytes,
         )?;
-        let peer_credentials = if config.identity == AuthIdentity::Peer {
-            Some(PeerCredentials::read(client.as_fd())?)
-        } else {
-            None
-        };
+        let (peer_credentials, client_process_id) =
+            Self::client_credentials(&client, config.identity, config.filter)?;
         let authenticated = match AuthenticatedPump::authenticate(
             client,
             primary_backend,
@@ -261,6 +258,7 @@ impl SessionRunner {
             .map(|backend| {
                 let processor = FilterProcessor::new(FilterProcessorOptions {
                     backend: backend.clone(),
+                    client_process_id,
                     policy: config.policy.clone(),
                     maximum_pending: config.limits.max_pending_replies_per_session,
                     reply_timeout: config.limits.reply_timeout,
@@ -297,6 +295,24 @@ impl SessionRunner {
             processor,
         )
         .await
+    }
+
+    fn client_credentials(
+        client: &UnixStream,
+        identity: AuthIdentity,
+        filter: bool,
+    ) -> Result<(Option<PeerCredentials>, Option<u32>)> {
+        let credentials = match (identity, filter) {
+            (AuthIdentity::Peer, _) => Some(PeerCredentials::read(client.as_fd())?),
+            (AuthIdentity::Proxy, true) => PeerCredentials::read(client.as_fd()).ok(),
+            (AuthIdentity::Proxy, false) => None,
+        };
+        let process_id = if filter {
+            credentials.map(PeerCredentials::pid).filter(|pid| *pid > 0)
+        } else {
+            None
+        };
+        Ok((credentials, process_id))
     }
 
     fn elapsed_ms(started: Instant) -> u64 {
@@ -337,5 +353,49 @@ impl FrameProcessor for OpaqueLoggingProcessor {
                 descriptors,
             )])
         })
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[cfg(test)]
+mod tests {
+    use std::process::id;
+
+    use proxy_transport::AuthIdentity;
+    use tokio::net::UnixStream;
+
+    use super::SessionRunner;
+
+    #[tokio::test]
+    async fn captures_proxy_identity_pid_for_filtered_sessions() {
+        let (client, _peer) = UnixStream::pair().unwrap();
+
+        let (credentials, process_id) =
+            SessionRunner::client_credentials(&client, AuthIdentity::Proxy, true).unwrap();
+
+        assert!(credentials.is_some());
+        assert_eq!(process_id, Some(id()));
+    }
+
+    #[tokio::test]
+    async fn peer_identity_keeps_credentials_and_filtered_pid() {
+        let (client, _peer) = UnixStream::pair().unwrap();
+
+        let (credentials, process_id) =
+            SessionRunner::client_credentials(&client, AuthIdentity::Peer, true).unwrap();
+
+        assert!(credentials.is_some());
+        assert_eq!(process_id, Some(id()));
+    }
+
+    #[tokio::test]
+    async fn opaque_proxy_sessions_do_not_read_policy_credentials() {
+        let (client, _peer) = UnixStream::pair().unwrap();
+
+        let (credentials, process_id) =
+            SessionRunner::client_credentials(&client, AuthIdentity::Proxy, false).unwrap();
+
+        assert!(credentials.is_none());
+        assert_eq!(process_id, None);
     }
 }

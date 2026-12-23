@@ -38,6 +38,7 @@ pub(super) struct BackendFrameContext<'a> {
     pub(super) owners: &'a SharedOwnerTracker,
     pub(super) session: &'a mut SessionPolicyState,
     pub(super) client_unique_name: &'a mut Option<String>,
+    pub(super) client_process_id: Option<u32>,
     pub(super) client_replies: &'a mut ReplyState,
     pub(super) backend_replies: &'a mut ReplyState,
     pub(super) pending_client_calls: &'a mut HashMap<u32, PendingClientCall>,
@@ -70,6 +71,7 @@ impl BackendFrameProcessor {
                         PolicyContext {
                             owners: &owners,
                             client_unique_name: context.client_unique_name.as_deref(),
+                            client_process_id: context.client_process_id,
                             router: Some(context.router),
                             backend: Some(context.backend),
                         },
@@ -190,6 +192,7 @@ impl BackendFrameProcessor {
                                 PolicyContext {
                                     owners: &owners,
                                     client_unique_name: context.client_unique_name.as_deref(),
+                                    client_process_id: context.client_process_id,
                                     router: Some(context.router),
                                     backend: Some(context.backend),
                                 },
@@ -249,6 +252,7 @@ impl BackendFrameProcessor {
                     let policy_context = PolicyContext {
                         owners: &owners,
                         client_unique_name: context.client_unique_name.as_deref(),
+                        client_process_id: context.client_process_id,
                         router: Some(context.router),
                         backend: Some(context.backend),
                     };
@@ -524,6 +528,7 @@ impl BackendFrameProcessor {
                     PolicyContext {
                         owners: &owners,
                         client_unique_name: context.client_unique_name.as_deref(),
+                        client_process_id: context.client_process_id,
                         router: Some(context.router),
                         backend: Some(context.backend),
                     },

@@ -1,6 +1,7 @@
+use crate::NamePattern;
 use dbus_wire::{Header, MatchRule};
 
-use super::PolicyError;
+use super::{BusManagementCall, PolicyError};
 
 const MAX_IDENTIFIER_BYTES: usize = 255;
 
@@ -37,6 +38,35 @@ pub(super) struct NamedAuthorization {
 pub(super) struct RuleValidation;
 
 impl RuleValidation {
+    pub(super) fn authorize_ownership_request(
+        own_patterns: &[NamePattern],
+        call: &BusManagementCall,
+        process_id: Option<u32>,
+    ) -> ManagementDecision {
+        let input_signature = match call.member.as_str() {
+            "RequestName" => "su",
+            "ReleaseName" => "s",
+            _ => return ManagementDecision::Deny,
+        };
+        if !Self::has_signature(&call.input_signature, input_signature) {
+            return ManagementDecision::InvalidRequest;
+        }
+        let Some(name) = call.first_string.as_deref() else {
+            return ManagementDecision::InvalidRequest;
+        };
+        if !Self::valid_bus_name(name) {
+            return ManagementDecision::InvalidRequest;
+        }
+        let allowed = own_patterns
+            .iter()
+            .any(|pattern| pattern.matches_identity(name, process_id));
+        if allowed {
+            Self::forward("u")
+        } else {
+            ManagementDecision::Deny
+        }
+    }
+
     pub(super) fn has_signature(input_signature: &str, signature: &str) -> bool {
         input_signature == signature
     }

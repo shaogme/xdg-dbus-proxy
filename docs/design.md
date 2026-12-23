@@ -197,12 +197,17 @@ well-known name can contribute the corresponding level to its current unique
 owner. `sloppy_names` grants `SEE` to unique names.
 
 In access, call, and broadcast policy, a `pid_id` pattern grants access only
-when the name PID is a positive canonical decimal number equal to the PID that
-the selected backend reports for the current owner unique name. The item ID
-does not affect this comparison. A name with a matching shape but a different
-PID, or a name whose owner PID is not known, does not match. Alias rules use
-the client-visible name for shape matching and the source owner's PID on that
-alias's backend. Exact and namespace rules remain independent of PID metadata.
+when the name PID is a positive canonical decimal number equal to the PID
+resolved for that name's owner. When the owner is the current client, the
+kernel-reported PID of the accepted client socket takes precedence over
+backend owner data. Other owners use the PID recorded by the owner tracker.
+The item ID does not affect this comparison. A name with a matching shape but
+a different PID, or a name whose owner PID is not known, does not match. Alias
+rules use the client-visible name for shape matching and the source owner's
+PID on that alias's backend. `RequestName` and `ReleaseName` use the
+authenticated client's PID directly, so a new, unowned name can match before
+the owner tracker records it. Exact and namespace rules remain independent of
+PID metadata.
 
 Migrate CLI patterns from `BASE-*` to `BASE-*-*` and JSON pattern kinds from
 `pid_suffix` to `pid_id`. The JSON configuration version remains 1.

@@ -50,6 +50,7 @@ pub(crate) struct FilterProcessor {
     _owner_lease: SharedOwnerLease,
     session: SessionPolicyState,
     client_unique_name: Option<String>,
+    client_process_id: Option<u32>,
     client_replies: ReplyState,
     backend_replies: ReplyState,
     pending_client_calls: HashMap<u32, PendingClientCall>,
@@ -91,6 +92,7 @@ impl FilterProcessor {
             _owner_lease: owner_lease,
             session: SessionPolicyState::default(),
             client_unique_name: None,
+            client_process_id: options.client_process_id,
             client_replies,
             backend_replies,
             pending_client_calls: HashMap::new(),
@@ -112,6 +114,10 @@ impl FilterProcessor {
 
     pub(super) fn client_unique_name(&self) -> Option<&str> {
         self.client_unique_name.as_deref()
+    }
+
+    pub(super) fn client_process_id(&self) -> Option<u32> {
+        self.client_process_id
     }
 
     pub(super) fn policy(&self) -> &Policy {
@@ -214,6 +220,7 @@ impl FilterProcessor {
         PolicyContext {
             owners,
             client_unique_name: self.client_unique_name.as_deref(),
+            client_process_id: self.client_process_id,
             router: Some(&self.router),
             backend: Some(&self.backend),
         }
@@ -350,6 +357,7 @@ impl FilterProcessor {
                 let context = PolicyContext {
                     owners: &owners,
                     client_unique_name: self.client_unique_name.as_deref(),
+                    client_process_id: self.client_process_id,
                     router: Some(&self.router),
                     backend: Some(&self.backend),
                 };
@@ -691,6 +699,7 @@ impl FilterProcessor {
             owners: &self.owners,
             session: &mut self.session,
             client_unique_name: &mut self.client_unique_name,
+            client_process_id: self.client_process_id,
             client_replies: &mut self.client_replies,
             backend_replies: &mut self.backend_replies,
             pending_client_calls: &mut self.pending_client_calls,
@@ -873,6 +882,18 @@ mod tests {
             .unwrap()
     }
 
+    fn management_s_call(serial: u32, member: &str, name: &str) -> Vec<u8> {
+        MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
+            .path("/org/freedesktop/DBus")
+            .interface("org.freedesktop.DBus")
+            .member(member)
+            .destination("org.freedesktop.DBus")
+            .signature("s")
+            .body(MessageBuilder::encode_string(name, ByteOrder::Little).unwrap())
+            .build()
+            .unwrap()
+    }
+
     fn processor_with_talk() -> FilterProcessor {
         let mut policy = Policy::new(false);
         policy.add_access(
@@ -880,6 +901,7 @@ mod tests {
             NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
         );
         FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -897,6 +919,7 @@ mod tests {
     #[tokio::test]
     async fn owner_snapshot_reuses_the_deadline_started_by_hello() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy: Policy::new(false),
             maximum_pending: 8,
@@ -1049,6 +1072,7 @@ mod tests {
     #[tokio::test]
     async fn denies_ungranted_calls_with_an_access_denied_reply() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy: Policy::new(false),
             maximum_pending: 8,
@@ -1082,6 +1106,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn request_name_forwards_with_empty_or_pending_owner_tracker() {
+        let name = "org.example.Worker-42-1";
+        for pending in [false, true] {
+            let owners = SharedOwnerTracker::new(32).unwrap();
+            if pending {
+                owners.begin_snapshot().unwrap();
+            }
+            let mut policy = Policy::new(false);
+            policy.add_access(
+                AccessLevel::Own,
+                NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+            );
+            let mut processor = FilterProcessor::new(FilterProcessorOptions {
+                client_process_id: Some(42),
+                backend: String::from("backend"),
+                policy,
+                maximum_pending: 8,
+                reply_timeout: Duration::from_secs(30),
+                maximum_names: 32,
+                router: default_router(),
+                dynamic_policy: None,
+                session_id: 0,
+                logger: LogHandle::disabled("test"),
+                owners,
+            })
+            .unwrap();
+            let output = processor
+                .process(
+                    FrameDirection::ClientToBackend,
+                    Frame::parse(management_su_call(1, "RequestName", name, 0), 1024).unwrap(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(output.len(), 1);
+            assert_eq!(output[0].destination(), FrameDestination::Backend);
+            let forwarded = Frame::parse(output[0].bytes().to_vec(), 1024).unwrap();
+            assert_eq!(forwarded.header().member(), Some("RequestName"));
+            assert_eq!(forwarded.header().signature(), "su");
+        }
+    }
+
+    #[tokio::test]
+    async fn release_name_uses_the_requester_pid_and_standard_signature() {
+        let mut policy = Policy::new(false);
+        policy.add_access(
+            AccessLevel::Own,
+            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+        );
+        let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: Some(42),
+            backend: String::from("backend"),
+            policy,
+            maximum_pending: 8,
+            reply_timeout: Duration::from_secs(30),
+            maximum_names: 32,
+            router: default_router(),
+            dynamic_policy: None,
+            session_id: 0,
+            logger: LogHandle::disabled("test"),
+            owners: SharedOwnerTracker::new(32).unwrap(),
+        })
+        .unwrap();
+        let output = processor
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(
+                    management_s_call(1, "ReleaseName", "org.example.Worker-42-1"),
+                    1024,
+                )
+                .unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].destination(), FrameDestination::Backend);
+        assert_eq!(
+            Frame::parse(output[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .signature(),
+            "s"
+        );
+    }
+
+    #[tokio::test]
     async fn pending_reply_limit_returns_limits_exceeded_and_keeps_session_usable() {
         let mut policy = Policy::new(false);
         policy.add_access(
@@ -1089,6 +1202,7 @@ mod tests {
             NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
         );
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 1,
@@ -1169,6 +1283,7 @@ mod tests {
             NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
         );
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 1,
@@ -1239,6 +1354,7 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -1289,6 +1405,7 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -1334,6 +1451,7 @@ mod tests {
             .unwrap(),
         );
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -1605,6 +1723,7 @@ mod tests {
             .unwrap(),
         ));
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -1648,6 +1767,7 @@ mod tests {
                 PolicyContext {
                     owners: &owner_view,
                     client_unique_name: processor.client_unique_name.as_deref(),
+                    client_process_id: processor.client_process_id,
                     router: Some(&processor.router),
                     backend: Some(&processor.backend),
                 },
@@ -1748,6 +1868,7 @@ mod tests {
     #[tokio::test]
     async fn add_match_returns_limits_exceeded_at_the_session_rule_limit() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy: Policy::new(false),
             maximum_pending: 8,
@@ -1794,6 +1915,7 @@ mod tests {
     #[tokio::test]
     async fn empty_match_rule_add_and_remove_update_session_subscription_state() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy: Policy::new(false),
             maximum_pending: 8,
@@ -1870,6 +1992,7 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -1953,6 +2076,7 @@ mod tests {
         .unwrap();
         let owners = SharedOwnerTracker::new(32).unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -2063,6 +2187,7 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -2128,6 +2253,7 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -2233,6 +2359,7 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("container"),
             policy,
             maximum_pending: 8,
@@ -2347,6 +2474,7 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -2411,6 +2539,7 @@ mod tests {
     #[tokio::test]
     async fn list_names_includes_session_known_peer_names() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_process_id: None,
             backend: String::from("backend"),
             policy: Policy::new(false),
             maximum_pending: 8,

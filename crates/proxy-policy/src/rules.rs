@@ -53,6 +53,7 @@ pub struct BusManagementCall {
 pub struct PolicyContext<'a> {
     pub owners: &'a OwnerTracker,
     pub client_unique_name: Option<&'a str>,
+    pub client_process_id: Option<u32>,
     pub router: Option<&'a Router>,
     pub backend: Option<&'a str>,
 }
@@ -470,11 +471,10 @@ impl Policy {
                 rule.matches_identity(
                     sender,
                     message.header,
-                    context
-                        .owners
-                        .process_id_for_name(PidPolicyMatcher::source_name_for_visible(
-                            sender, context,
-                        )),
+                    PidPolicyMatcher::process_id_for_source_name(
+                        PidPolicyMatcher::source_name_for_visible(sender, context),
+                        context,
+                    ),
                 )
             })
             || context.owners.names_owned_by(sender).any(|owned_name| {
@@ -483,7 +483,7 @@ impl Policy {
                     rule.matches_identity(
                         visible_name,
                         message.header,
-                        context.owners.process_id_for_name(owned_name),
+                        PidPolicyMatcher::process_id_for_source_name(owned_name, context),
                     )
                 })
             })
@@ -613,16 +613,10 @@ impl Policy {
                     hidden_decision: ManagementDecision::SyntheticNameHasNoOwner,
                 },
             ),
-            "RequestName" | "ReleaseName" => self.authorize_named(
+            "RequestName" | "ReleaseName" => RuleValidation::authorize_ownership_request(
+                &self.own,
                 call,
-                session,
-                context,
-                NamedAuthorization {
-                    input_signature: "su",
-                    output_signature: "u",
-                    required_level: AccessLevel::Own,
-                    hidden_decision: ManagementDecision::Deny,
-                },
+                PidPolicyMatcher::requester_process_id(context),
             ),
             "ListQueuedOwners" => self.authorize_named(
                 call,
@@ -690,7 +684,7 @@ impl Policy {
         owner_name: &str,
         context: PolicyContext<'_>,
     ) -> Option<AccessLevel> {
-        let process_id = context.owners.process_id_for_name(owner_name);
+        let process_id = PidPolicyMatcher::process_id_for_source_name(owner_name, context);
         let see = self
             .see
             .iter()
@@ -773,7 +767,7 @@ impl Policy {
         owner_name: &str,
         context: PolicyContext<'_>,
     ) -> Option<AccessLevel> {
-        let process_id = context.owners.process_id_for_name(owner_name);
+        let process_id = PidPolicyMatcher::process_id_for_source_name(owner_name, context);
         (self
             .calls
             .iter()
@@ -807,9 +801,10 @@ impl Policy {
             rule.matches_identity(
                 name,
                 header,
-                context
-                    .owners
-                    .process_id_for_name(PidPolicyMatcher::source_name_for_visible(name, context)),
+                PidPolicyMatcher::process_id_for_source_name(
+                    PidPolicyMatcher::source_name_for_visible(name, context),
+                    context,
+                ),
             )
         }) || context.owners.names_owned_by(name).any(|owned_name| {
             let visible_name = PidPolicyMatcher::visible_name_for_source(owned_name, context);
@@ -817,7 +812,7 @@ impl Policy {
                 rule.matches_identity(
                     visible_name,
                     header,
-                    context.owners.process_id_for_name(owned_name),
+                    PidPolicyMatcher::process_id_for_source_name(owned_name, context),
                 )
             })
         })
@@ -867,6 +862,7 @@ mod tests {
         PolicyContext {
             owners,
             client_unique_name: None,
+            client_process_id: None,
             router: None,
             backend: None,
         }
