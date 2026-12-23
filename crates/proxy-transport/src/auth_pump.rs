@@ -245,7 +245,7 @@ async fn relay_authentication(
         }
 
         select! {
-            result = receive_control_byte(&client, &client_reader) => {
+            result = receive_control_byte(&client, &client_reader), if !machine.waiting_for_server_reply() => {
                 let (byte, descriptors) = result?;
                 if descriptors {
                     return Err(Error::new(ErrorKind::InvalidData, "received descriptors during client authentication"));
@@ -510,6 +510,109 @@ mod tests {
         drop(client_peer);
         drop(bus_peer);
         pump.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_can_pipeline_commands_through_unix_fd_agreement() {
+        assert_pipelined_authentication(b"AGREE_UNIX_FD\r\n", true).await;
+    }
+
+    #[tokio::test]
+    async fn client_can_pipeline_begin_after_unix_fd_negotiation_error() {
+        assert_pipelined_authentication(b"ERROR unsupported\r\n", false).await;
+    }
+
+    async fn assert_pipelined_authentication(
+        fd_reply: &'static [u8],
+        expected_fd_negotiated: bool,
+    ) {
+        let (client, mut client_peer) = UnixStream::pair().unwrap();
+        let (backend, mut bus_peer) = UnixStream::pair().unwrap();
+        let limits = PumpLimits::new(1024, 4, 1024, true).unwrap();
+        let authentication = spawn(AuthenticatedPump::authenticate(
+            client,
+            backend,
+            limits,
+            AuthIdentity::Proxy,
+        ));
+
+        client_peer
+            .write_all(b"\0AUTH EXTERNAL 30\r\nNEGOTIATE_UNIX_FD\r\nBEGIN\r\n")
+            .await
+            .unwrap();
+
+        let mut marker = [0; 1];
+        timeout(Duration::from_secs(2), bus_peer.read_exact(&mut marker))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(marker, [0]);
+        let auth = timeout(
+            Duration::from_secs(2),
+            AuthenticatedPump::read_auth_line(&mut bus_peer, 4096),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(auth, b"AUTH EXTERNAL 30\r\n");
+        assert!(
+            timeout(Duration::from_millis(50), bus_peer.read_u8())
+                .await
+                .is_err()
+        );
+
+        let auth_reply = b"OK 0123456789abcdef0123456789abcdef\r\n";
+        bus_peer.write_all(auth_reply).await.unwrap();
+        let relayed_auth_reply = timeout(
+            Duration::from_secs(2),
+            AuthenticatedPump::read_auth_line(&mut client_peer, 4096),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(relayed_auth_reply, auth_reply);
+
+        let negotiation = timeout(
+            Duration::from_secs(2),
+            AuthenticatedPump::read_auth_line(&mut bus_peer, 4096),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(negotiation, b"NEGOTIATE_UNIX_FD\r\n");
+        assert!(
+            timeout(Duration::from_millis(50), bus_peer.read_u8())
+                .await
+                .is_err()
+        );
+
+        bus_peer.write_all(fd_reply).await.unwrap();
+        let relayed_fd_reply = timeout(
+            Duration::from_secs(2),
+            AuthenticatedPump::read_auth_line(&mut client_peer, 4096),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(relayed_fd_reply, fd_reply);
+        let begin = timeout(
+            Duration::from_secs(2),
+            AuthenticatedPump::read_auth_line(&mut bus_peer, 4096),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(begin, b"BEGIN\r\n");
+
+        let authenticated = timeout(Duration::from_secs(2), authentication)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            authenticated.into_parts().limits.unix_fds_negotiated(),
+            expected_fd_negotiated
+        );
     }
 
     #[cfg(target_os = "linux")]

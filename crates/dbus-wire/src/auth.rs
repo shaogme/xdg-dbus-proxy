@@ -83,6 +83,14 @@ impl AuthMachine {
         self.phase
     }
 
+    /// Returns whether a client command is awaiting its backend reply.
+    ///
+    /// The gate opens when `receive_server` accepts the reply, before its bytes
+    /// have necessarily been drained to the client.
+    pub fn waiting_for_server_reply(&self) -> bool {
+        !self.pending_server_replies.is_empty()
+    }
+
     pub fn unix_fd_agreed(&self) -> bool {
         self.unix_fd_agreed
     }
@@ -401,6 +409,29 @@ mod tests {
             AuthAction::UnixFdNegotiated(b"AGREE_UNIX_FD\r\n".to_vec())
         );
         assert!(machine.unix_fd_agreed());
+    }
+
+    #[test]
+    fn reports_when_a_client_command_is_waiting_for_its_server_reply() {
+        let mut machine = AuthMachine::new();
+        assert!(!machine.waiting_for_server_reply());
+
+        machine.receive_client(&[0]).unwrap();
+        assert!(!machine.waiting_for_server_reply());
+        machine
+            .receive_client(b"AUTH EXTERNAL 31303030\r\n")
+            .unwrap();
+        assert!(machine.waiting_for_server_reply());
+
+        let auth_reply = b"OK 0123456789abcdef0123456789abcdef\r\n";
+        machine.receive_server(auth_reply).unwrap();
+        assert!(!machine.waiting_for_server_reply());
+        machine.reply_drained(auth_reply.len()).unwrap();
+
+        machine.receive_client(b"NEGOTIATE_UNIX_FD\r\n").unwrap();
+        assert!(machine.waiting_for_server_reply());
+        machine.receive_server(b"AGREE_UNIX_FD\r\n").unwrap();
+        assert!(!machine.waiting_for_server_reply());
     }
 
     #[test]
