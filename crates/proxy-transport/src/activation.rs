@@ -227,6 +227,7 @@ mod tests {
         env, fs,
         os::fd::AsRawFd,
         os::unix::net::{UnixDatagram, UnixListener as StdUnixListener, UnixStream},
+        path::Path,
         process::{Command, id},
         time::{SystemTime, UNIX_EPOCH},
     };
@@ -247,8 +248,8 @@ mod tests {
         let Ok(case) = env::var("XDP_ACTIVATION_MATRIX_CASE") else {
             return;
         };
-        let directory = env::temp_dir().join(format!(
-            "proxy-activation-matrix-{}-{}",
+        let directory = Path::new("/tmp").join(format!(
+            "xdp-activation-{}-{}",
             id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -389,8 +390,9 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "activation case {case} failed: {}; stderr: {}",
+                "activation case {case} failed: {}; stdout: {}; stderr: {}",
                 output.status,
+                String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
         }

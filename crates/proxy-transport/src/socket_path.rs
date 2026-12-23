@@ -807,7 +807,6 @@ fn lock_file_name(name: &CString) -> Result<CString> {
 #[cfg(test)]
 mod tests {
     use std::{
-        env::temp_dir,
         ffi::CString,
         fs::{self, File},
         io::ErrorKind,
@@ -818,7 +817,7 @@ mod tests {
                 net::{UnixListener, UnixStream},
             },
         },
-        path::PathBuf,
+        path::{Path, PathBuf},
         process::id,
         sync::{Mutex, PoisonError},
         time::{SystemTime, UNIX_EPOCH},
@@ -830,7 +829,7 @@ mod tests {
     static SOCKET_PATH_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn temporary_directory(label: &str) -> PathBuf {
-        temp_dir().join(format!(
+        Path::new("/tmp").join(format!(
             "xdp-{label}-{}-{}",
             id(),
             SystemTime::now()
