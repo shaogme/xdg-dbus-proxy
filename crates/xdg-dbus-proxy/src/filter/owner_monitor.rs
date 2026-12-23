@@ -656,11 +656,10 @@ impl Drop for OwnerMonitor {
 #[cfg(test)]
 mod tests {
     use std::{
-        env::temp_dir,
         fs,
         future::pending,
         io::ErrorKind,
-        path::PathBuf,
+        path::{Path, PathBuf},
         process::id,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
@@ -859,7 +858,7 @@ mod tests {
     }
 
     fn temporary_socket_path() -> PathBuf {
-        temp_dir().join(format!(
+        Path::new("/tmp").join(format!(
             "xdp-owner-monitor-{}-{}.sock",
             id(),
             SystemTime::now()

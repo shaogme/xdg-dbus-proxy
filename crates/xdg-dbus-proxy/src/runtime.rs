@@ -251,7 +251,7 @@ impl Default for RuntimeLimits {
 mod tests {
     use std::{
         collections::HashMap,
-        env::{current_exe, set_var, temp_dir, var},
+        env::{current_exe, set_var, var},
         ffi::OsString,
         fs,
         future::pending,
@@ -261,7 +261,7 @@ mod tests {
             unix::ffi::OsStringExt,
             unix::net::UnixListener as StdUnixListener,
         },
-        path::PathBuf,
+        path::{Path, PathBuf},
         process::{Command, id},
         sync::Arc,
         time::{Duration, SystemTime, UNIX_EPOCH},
@@ -285,6 +285,17 @@ mod tests {
         sync::oneshot,
         time::{sleep, timeout},
     };
+
+    fn temporary_test_directory(label: &str) -> PathBuf {
+        Path::new("/tmp").join(format!(
+            "xdp-{label}-{}-{}",
+            id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
 
     fn test_router() -> Router {
         Router::new(
@@ -393,14 +404,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn duplicate_inherited_listener_sockets_are_rejected() {
-        let base = temp_dir().join(format!(
-            "xdp-listener-identity-test-{}-{}",
-            id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let base = temporary_test_directory("listener-identity-test");
         fs::create_dir(&base).unwrap();
         let path = base.join("listener.sock");
         let socket = StdUnixListener::bind(&path).unwrap();
@@ -431,14 +435,7 @@ mod tests {
         let Ok(activation_case) = var("XDP_SYSTEMD_ACTIVATION_CHILD") else {
             return;
         };
-        let base = temp_dir().join(format!(
-            "xdp-activation-test-{}-{}",
-            id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let base = temporary_test_directory("activation-test");
         fs::create_dir(&base).unwrap();
         let backend_path = base.join("backend.sock");
         let listener_path = base.join("proxy.sock");
@@ -584,14 +581,7 @@ mod tests {
             return;
         }
 
-        let base = temp_dir().join(format!(
-            "xdp-term-owner-monitor-{}-{}",
-            id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let base = temporary_test_directory("term-owner-monitor");
         fs::create_dir(&base).unwrap();
         let backend_path = base.join("backend.sock");
         let listener_path = base.join("proxy.sock");
@@ -649,14 +639,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn legacy_opaque_proxy_starts_forwards_and_cleans_its_socket() {
-        let base = temp_dir().join(format!(
-            "xdp-runtime-test-{}-{}",
-            id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let base = temporary_test_directory("runtime-test");
         fs::create_dir(&base).unwrap();
         let backend_path = base.join("backend.sock");
         let listener_path = base.join("proxy.sock");
@@ -749,14 +732,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn filtered_runtime_authenticates_hello_and_synthesizes_denials() {
-        let base = temp_dir().join(format!(
-            "xdp-filter-test-{}-{}",
-            id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let base = temporary_test_directory("filter-test");
         fs::create_dir(&base).unwrap();
         let backend_path = base.join("backend.sock");
         let listener_path = base.join("proxy.sock");
@@ -919,14 +895,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn filter_runtime_routes_calls_between_distinct_backends_and_merges_hello() {
-        let base = temp_dir().join(format!(
-            "xdp-multi-test-{}-{}",
-            id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let base = temporary_test_directory("multi-test");
         fs::create_dir(&base).unwrap();
         let host_path = base.join("host.sock");
         let container_path = base.join("container.sock");
@@ -1683,14 +1652,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_reports_listener_cleanup_error_on_shutdown() {
-        let base = temp_dir().join(format!(
-            "xdp-runtime-cleanup-{}-{}",
-            id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let base = temporary_test_directory("runtime-cleanup");
         fs::create_dir(&base).unwrap();
         let proxy_path = base.join("proxy.sock");
         let backend_path = base.join("backend.sock");

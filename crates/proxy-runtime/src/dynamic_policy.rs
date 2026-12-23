@@ -723,7 +723,6 @@ fn effective_uid() -> u32 {
 #[cfg(test)]
 mod tests {
     use std::{
-        env::temp_dir,
         fs::{File, remove_file},
         mem::{size_of, zeroed},
         os::{
@@ -972,7 +971,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn dynamic_policy_exchange_uses_seqpacket_and_checks_peer_credentials() {
-        let path = temp_dir().join(format!(
+        let path = Path::new("/tmp").join(format!(
             "xdp-policy-{}-{}.sock",
             id(),
             SystemTime::now()

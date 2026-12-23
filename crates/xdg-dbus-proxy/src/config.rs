@@ -836,11 +836,12 @@ fn number_to_i128(value: &Number) -> Option<i128> {
 #[cfg(test)]
 mod tests {
     use std::{
-        env, fs,
+        fs,
         os::{
             fd::{AsRawFd, FromRawFd, OwnedFd},
             unix::net::UnixListener,
         },
+        path::Path,
         process,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
@@ -988,8 +989,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = env::temp_dir().join(format!(
-            "xdg-dbus-proxy-duplicate-listener-{}-{unique}.sock",
+        let path = Path::new("/tmp").join(format!(
+            "xdp-config-duplicate-listener-{}-{unique}.sock",
             process::id()
         ));
         let listener = UnixListener::bind(&path).unwrap();
