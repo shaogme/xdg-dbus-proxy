@@ -50,7 +50,8 @@ pub(crate) struct FilterProcessor {
     _owner_lease: SharedOwnerLease,
     session: SessionPolicyState,
     client_unique_name: Option<String>,
-    client_process_id: Option<u32>,
+    client_host_process_id: Option<u32>,
+    client_namespace_process_id: Option<u32>,
     client_replies: ReplyState,
     backend_replies: ReplyState,
     pending_client_calls: HashMap<u32, PendingClientCall>,
@@ -92,7 +93,8 @@ impl FilterProcessor {
             _owner_lease: owner_lease,
             session: SessionPolicyState::default(),
             client_unique_name: None,
-            client_process_id: options.client_process_id,
+            client_host_process_id: options.client_host_process_id,
+            client_namespace_process_id: options.client_namespace_process_id,
             client_replies,
             backend_replies,
             pending_client_calls: HashMap::new(),
@@ -116,8 +118,12 @@ impl FilterProcessor {
         self.client_unique_name.as_deref()
     }
 
-    pub(super) fn client_process_id(&self) -> Option<u32> {
-        self.client_process_id
+    pub(super) fn client_host_process_id(&self) -> Option<u32> {
+        self.client_host_process_id
+    }
+
+    pub(super) fn client_namespace_process_id(&self) -> Option<u32> {
+        self.client_namespace_process_id
     }
 
     pub(super) fn policy(&self) -> &Policy {
@@ -220,7 +226,8 @@ impl FilterProcessor {
         PolicyContext {
             owners,
             client_unique_name: self.client_unique_name.as_deref(),
-            client_process_id: self.client_process_id,
+            client_host_process_id: self.client_host_process_id,
+            client_namespace_process_id: self.client_namespace_process_id,
             router: Some(&self.router),
             backend: Some(&self.backend),
         }
@@ -357,7 +364,8 @@ impl FilterProcessor {
                 let context = PolicyContext {
                     owners: &owners,
                     client_unique_name: self.client_unique_name.as_deref(),
-                    client_process_id: self.client_process_id,
+                    client_host_process_id: self.client_host_process_id,
+                    client_namespace_process_id: self.client_namespace_process_id,
                     router: Some(&self.router),
                     backend: Some(&self.backend),
                 };
@@ -699,7 +707,8 @@ impl FilterProcessor {
             owners: &self.owners,
             session: &mut self.session,
             client_unique_name: &mut self.client_unique_name,
-            client_process_id: self.client_process_id,
+            client_host_process_id: self.client_host_process_id,
+            client_namespace_process_id: self.client_namespace_process_id,
             client_replies: &mut self.client_replies,
             backend_replies: &mut self.backend_replies,
             pending_client_calls: &mut self.pending_client_calls,
@@ -903,7 +912,8 @@ mod tests {
             )
             .unwrap();
         FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -920,7 +930,8 @@ mod tests {
 
     fn processor_with_policy(policy: Policy) -> FilterProcessor {
         FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -960,7 +971,8 @@ mod tests {
     #[tokio::test]
     async fn owner_snapshot_reuses_the_deadline_started_by_hello() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy: Policy::new(),
             maximum_pending: 8,
@@ -1113,7 +1125,8 @@ mod tests {
     #[tokio::test]
     async fn denies_ungranted_calls_with_an_access_denied_reply() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy: Policy::new(),
             maximum_pending: 8,
@@ -1162,7 +1175,8 @@ mod tests {
                 )
                 .unwrap();
             let mut processor = FilterProcessor::new(FilterProcessorOptions {
-                client_process_id: Some(42),
+                client_host_process_id: Some(42),
+                client_namespace_process_id: Some(42),
                 backend: String::from("backend"),
                 policy,
                 maximum_pending: 8,
@@ -1202,7 +1216,8 @@ mod tests {
             )
             .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: Some(42),
+            client_host_process_id: Some(42),
+            client_namespace_process_id: Some(42),
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -1249,7 +1264,8 @@ mod tests {
             )
             .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 1,
@@ -1332,7 +1348,8 @@ mod tests {
             )
             .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 1,
@@ -1405,7 +1422,8 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -1458,7 +1476,8 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -1504,7 +1523,8 @@ mod tests {
             .unwrap(),
         );
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -1958,7 +1978,8 @@ mod tests {
             .unwrap(),
         ));
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -2002,7 +2023,8 @@ mod tests {
                 PolicyContext {
                     owners: &owner_view,
                     client_unique_name: processor.client_unique_name.as_deref(),
-                    client_process_id: processor.client_process_id,
+                    client_host_process_id: processor.client_host_process_id,
+                    client_namespace_process_id: processor.client_namespace_process_id,
                     router: Some(&processor.router),
                     backend: Some(&processor.backend),
                 },
@@ -2103,7 +2125,8 @@ mod tests {
     #[tokio::test]
     async fn add_match_returns_limits_exceeded_at_the_session_rule_limit() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy: Policy::new(),
             maximum_pending: 8,
@@ -2150,7 +2173,8 @@ mod tests {
     #[tokio::test]
     async fn empty_match_rule_add_and_remove_update_session_subscription_state() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy: Policy::new(),
             maximum_pending: 8,
@@ -2229,7 +2253,8 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -2315,7 +2340,8 @@ mod tests {
         .unwrap();
         let owners = SharedOwnerTracker::new(32).unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -2430,7 +2456,8 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -2498,7 +2525,8 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -2608,7 +2636,8 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("container"),
             policy,
             maximum_pending: 8,
@@ -2725,7 +2754,8 @@ mod tests {
         )
         .unwrap();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy,
             maximum_pending: 8,
@@ -2790,7 +2820,8 @@ mod tests {
     #[tokio::test]
     async fn list_names_includes_session_known_peer_names() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: String::from("backend"),
             policy: Policy::new(),
             maximum_pending: 8,

@@ -68,7 +68,8 @@ pub(super) struct CallRouteContext {
 
 pub(crate) struct FilterProcessorOptions {
     pub(crate) backend: String,
-    pub(crate) client_process_id: Option<u32>,
+    pub(crate) client_host_process_id: Option<u32>,
+    pub(crate) client_namespace_process_id: Option<u32>,
     pub(crate) policy: Policy,
     pub(crate) maximum_pending: usize,
     pub(crate) reply_timeout: Duration,

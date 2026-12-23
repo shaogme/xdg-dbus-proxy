@@ -63,10 +63,10 @@ main coverage areas are:
 | Crate and source area | Behaviors covered |
 | --- | --- |
 | [`dbus-wire`](../crates/dbus-wire/src/) | Authentication state transitions and configured line limits; header, signature, and body validation; frame boundaries and oversized arrays; message construction and rewrites in both byte orders; match-rule parsing, escaping, matching, alias rewriting, and serialization. |
-| [`proxy-transport`](../crates/proxy-transport/src/) | Activation environment and listener-FD validation; authentication relays, peer identity, and Unix-FD negotiation; ancillary descriptor/frame association; pathname socket ownership and cleanup; readiness writes; bounded opaque, filtered, and multi-backend pumps, including backpressure, half-close, and descriptor budgets. |
-| [`proxy-policy`](../crates/proxy-policy/src/) | Name and path patterns, including namespace boundaries, canonical PID-ID identity checks, and unique policy selectors; route specificity, deny rules, aliases, and backend-scoped unique names; access levels and scoped message rules; bounded match subscriptions; owner snapshots, PID query bounds, and concurrent owner changes. |
+| [`proxy-transport`](../crates/proxy-transport/src/) | Activation environment and listener-FD validation; authentication relays, peer identity, and Unix-FD negotiation; ancillary descriptor/frame association; stable peer PID descriptor ownership, close-on-exec, and cleanup; pathname socket ownership and cleanup; readiness writes; bounded opaque, filtered, and multi-backend pumps, including backpressure, half-close, and descriptor budgets. |
+| [`proxy-policy`](../crates/proxy-policy/src/) | Name and path patterns, including namespace boundaries, canonical PID-ID identity checks, host-versus-namespace requester PID use, missing-mapping denial, and unique policy selectors; route specificity, deny rules, aliases, and backend-scoped unique names; access levels and scoped message rules; bounded match subscriptions; owner snapshots, PID query bounds, and concurrent owner changes. |
 | [`proxy-runtime`](../crates/proxy-runtime/src/) | Dynamic-policy packet contents, response correlation, synthetic replies, peer credentials, and malformed packets; pending-reply source/owner checks; virtual name and owner translation. |
-| [`xdg-dbus-proxy`](../crates/xdg-dbus-proxy/src/) | Positional argument parsing and NUL-delimited `--args` expansion; JSON duplicate-key, field, cross-reference, and resource-limit validation; address parsing and activation; single- and multi-backend filter processing; owner monitoring; structured log formatting and bounds. |
+| [`xdg-dbus-proxy`](../crates/xdg-dbus-proxy/src/) | Positional argument parsing and NUL-delimited `--args` expansion; JSON duplicate-key, field, cross-reference, and resource-limit validation; strict `/proc/<pid>/status` `NSpid` parsing and peer-exit checks; address parsing and activation; single- and multi-backend filter processing; owner monitoring; structured log formatting and bounds. |
 
 These tests include both synchronous `#[test]` cases and Tokio-driven
 `#[tokio::test]` cases. The workspace test command runs all crate targets
@@ -90,7 +90,10 @@ The real-bus cases exercise:
 - PID-ID authorization against backend-reported process IDs, including
   mismatched owner PIDs, owner replacement, aliases, multi-backend isolation,
   leading-zero and long item IDs, malformed PID and ID fields, and rejection
-  of old `BASE-PID` names; exact body-argument predicates.
+  of old `BASE-PID` names; exact body-argument predicates. Filtered
+  `RequestName` and `ReleaseName` authorization uses the last PID in a trusted
+  peer `NSpid` field; missing mappings deny PID-ID OWN rules while exact and
+  namespace OWN rules remain usable.
 - Direct `:*` / `kind: unique` policy selectors for unique-name SEE and TALK,
   inbound method calls and unicast signals before peer observation, and
   broadcast rules that still require matching message fields and a client
@@ -113,6 +116,10 @@ The real-bus cases exercise:
 `test_linux_boundaries.py` uses raw Unix-socket clients in addition to
 `dbus-next` clients. It checks:
 
+- PID-ID name ownership from a nested PID namespace, including acceptance of
+  the client's namespace PID and rejection of a different embedded PID. This
+  case skips when the test environment cannot create the required user/PID
+  namespace; parser and fail-closed behavior remain covered by Rust tests.
 - D-Bus authentication lines arriving one byte at a time, authentication
   challenge relay, idle timeout, and recovery for the next client.
 - Peer authentication using kernel credentials, rejection of unsupported

@@ -9,10 +9,17 @@ fn context(owners: &OwnerTracker) -> PolicyContext<'_> {
     PolicyContext {
         owners,
         client_unique_name: None,
-        client_process_id: None,
+        client_host_process_id: None,
+        client_namespace_process_id: None,
         router: None,
         backend: None,
     }
+}
+
+#[derive(Clone, Copy)]
+struct ClientProcessIds {
+    host: Option<u32>,
+    namespace: Option<u32>,
 }
 
 fn owners_with_process_id(name: &str, owner: &str, process_id: u32) -> OwnerTracker {
@@ -37,10 +44,30 @@ fn client_context<'a>(
     router: Option<&'a Router>,
     backend: Option<&'a str>,
 ) -> PolicyContext<'a> {
+    client_context_with_pids(
+        owners,
+        client_unique_name,
+        ClientProcessIds {
+            host: client_process_id,
+            namespace: client_process_id,
+        },
+        router,
+        backend,
+    )
+}
+
+fn client_context_with_pids<'a>(
+    owners: &'a OwnerTracker,
+    client_unique_name: Option<&'a str>,
+    client_process_ids: ClientProcessIds,
+    router: Option<&'a Router>,
+    backend: Option<&'a str>,
+) -> PolicyContext<'a> {
     PolicyContext {
         owners,
         client_unique_name,
-        client_process_id,
+        client_host_process_id: client_process_ids.host,
+        client_namespace_process_id: client_process_ids.namespace,
         router,
         backend,
     }
@@ -230,7 +257,8 @@ fn aliases_use_the_pid_from_their_source_owner_on_the_target_backend() {
     let host_context = PolicyContext {
         owners: &owners,
         client_unique_name: None,
-        client_process_id: None,
+        client_host_process_id: None,
+        client_namespace_process_id: None,
         router: Some(&router),
         backend: Some("host"),
     };
@@ -356,7 +384,16 @@ fn aliased_ownership_requests_match_the_visible_name_and_requester_pid() {
             NamePattern::new(NamePatternKind::PidId, "org.public.Worker").unwrap(),
         )
         .unwrap();
-    let context = client_context(&owners, Some(":1.5"), Some(42), Some(&router), Some("host"));
+    let context = client_context_with_pids(
+        &owners,
+        Some(":1.5"),
+        ClientProcessIds {
+            host: Some(4100),
+            namespace: Some(42),
+        },
+        Some(&router),
+        Some("host"),
+    );
 
     assert_eq!(
         authorize_ownership(&policy, "RequestName", "su", visible, context),
@@ -374,6 +411,98 @@ fn aliased_ownership_requests_match_the_visible_name_and_requester_pid() {
         ),
         ManagementDecision::Deny
     );
+}
+
+#[test]
+fn ownership_requests_use_only_the_namespace_process_id() {
+    let mut policy = Policy::new();
+    policy
+        .add_access(
+            AccessLevel::Own,
+            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+        )
+        .unwrap();
+    let owners = OwnerTracker::new(8).unwrap();
+    let context = client_context_with_pids(
+        &owners,
+        Some(":1.5"),
+        ClientProcessIds {
+            host: Some(4100),
+            namespace: Some(42),
+        },
+        None,
+        None,
+    );
+
+    for (member, signature) in [("RequestName", "su"), ("ReleaseName", "s")] {
+        assert!(matches!(
+            authorize_ownership(
+                &policy,
+                member,
+                signature,
+                "org.example.Worker-42-1",
+                context,
+            ),
+            ManagementDecision::Forward { .. }
+        ));
+        assert_eq!(
+            authorize_ownership(
+                &policy,
+                member,
+                signature,
+                "org.example.Worker-4100-1",
+                context,
+            ),
+            ManagementDecision::Deny
+        );
+    }
+
+    let missing_namespace_pid = client_context_with_pids(
+        &owners,
+        Some(":1.5"),
+        ClientProcessIds {
+            host: Some(42),
+            namespace: None,
+        },
+        None,
+        None,
+    );
+    assert_eq!(
+        authorize_ownership(
+            &policy,
+            "RequestName",
+            "su",
+            "org.example.Worker-42-1",
+            missing_namespace_pid,
+        ),
+        ManagementDecision::Deny
+    );
+}
+
+#[test]
+fn general_owner_pid_matching_continues_to_use_the_host_process_id() {
+    let service = "org.example.Worker-4100-1";
+    let owners = owners_with_process_id(service, ":1.5", 99);
+    let mut policy = Policy::new();
+    policy
+        .add_access(
+            AccessLevel::Talk,
+            NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
+        )
+        .unwrap();
+    let context = client_context_with_pids(
+        &owners,
+        Some(":1.5"),
+        ClientProcessIds {
+            host: Some(4100),
+            namespace: Some(42),
+        },
+        None,
+        None,
+    );
+
+    assert_eq!(policy.level_for(service, context), Some(AccessLevel::Talk));
+    assert_eq!(policy.level_for("org.example.Worker-42-1", context), None);
 }
 
 #[test]

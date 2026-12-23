@@ -26,7 +26,8 @@ pub enum PolicyError {
 pub struct PolicyContext<'a> {
     pub owners: &'a OwnerTracker,
     pub client_unique_name: Option<&'a str>,
-    pub client_process_id: Option<u32>,
+    pub client_host_process_id: Option<u32>,
+    pub client_namespace_process_id: Option<u32>,
     pub router: Option<&'a Router>,
     pub backend: Option<&'a str>,
 }
@@ -47,7 +48,8 @@ mod tests {
         PolicyContext {
             owners,
             client_unique_name: None,
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             router: None,
             backend: None,
         }

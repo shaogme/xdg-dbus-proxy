@@ -207,10 +207,15 @@ backend owner data. Other owners use the PID recorded by the owner tracker.
 The item ID does not affect this comparison. A name with a matching shape but
 a different PID, or a name whose owner PID is not known, does not match. Alias
 rules use the client-visible name for shape matching and the source owner's
-PID on that alias's backend. `RequestName` and `ReleaseName` use the
-authenticated client's PID directly, so a new, unowned name can match before
-the owner tracker records it. Exact and namespace rules remain independent of
-PID metadata.
+PID on that alias's backend. `RequestName` and `ReleaseName` use the final PID
+from the accepted peer's `NSpid` status field. The proxy obtains a stable peer
+PID descriptor from the accepted Unix socket and checks that the peer remains
+alive while reading `/proc/<host-pid>/status`; an unavailable descriptor,
+unreadable status, malformed or duplicate `NSpid` field, or PID mismatch leaves
+the namespace PID unknown. PID-ID OWN rules then deny the request. Exact and
+namespace OWN rules remain independent of PID metadata. Other policy checks
+for the current client and owner monitoring continue to use the socket's
+host-visible PID and backend-reported owner PIDs.
 
 Migrate CLI patterns from `BASE-*` to `BASE-*-*` and JSON pattern kinds from
 `pid_suffix` to `pid_id`. The JSON configuration version remains 1.

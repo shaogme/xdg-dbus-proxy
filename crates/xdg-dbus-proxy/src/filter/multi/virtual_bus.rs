@@ -76,7 +76,8 @@ impl VirtualBusState {
             PolicyContext {
                 owners: &owners,
                 client_unique_name: processor.client_unique_name(),
-                client_process_id: processor.client_process_id(),
+                client_host_process_id: processor.client_host_process_id(),
+                client_namespace_process_id: processor.client_namespace_process_id(),
                 router: None,
                 backend: None,
             },
@@ -221,7 +222,8 @@ impl VirtualBusState {
                 let policy_context = PolicyContext {
                     owners: &owners,
                     client_unique_name: processor.client_unique_name(),
-                    client_process_id: processor.client_process_id(),
+                    client_host_process_id: processor.client_host_process_id(),
+                    client_namespace_process_id: processor.client_namespace_process_id(),
                     router: None,
                     backend: None,
                 };

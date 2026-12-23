@@ -10,7 +10,8 @@ mod socket_path;
 pub use {
     activation::{ActivatedListeners, ListenerFd},
     ancillary::{
-        AncillaryReader, AncillaryWriter, MAX_ANCILLARY_READ_BYTES, PeerCredentials, ReceivedChunk,
+        AncillaryReader, AncillaryWriter, MAX_ANCILLARY_READ_BYTES, PeerCredentials, PeerPidFd,
+        ReceivedChunk,
     },
     auth_pump::{AuthIdentity, AuthenticatedPump, AuthenticatedStreams},
     frame_pump::{FilteredPump, FrameDestination, FrameDirection, FrameProcessor, OutboundFrame},

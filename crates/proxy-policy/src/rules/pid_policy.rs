@@ -46,7 +46,13 @@ impl PidPolicyMatcher {
 
     pub(super) fn requester_process_id(context: PolicyContext<'_>) -> Option<u32> {
         context
-            .client_process_id
+            .client_host_process_id
+            .filter(|process_id| *process_id > 0)
+    }
+
+    pub(super) fn namespace_requester_process_id(context: PolicyContext<'_>) -> Option<u32> {
+        context
+            .client_namespace_process_id
             .filter(|process_id| *process_id > 0)
     }
 

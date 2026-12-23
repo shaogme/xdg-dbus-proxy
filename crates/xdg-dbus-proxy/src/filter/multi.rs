@@ -420,7 +420,8 @@ impl MultiFilterProcessor {
             let policy_context = PolicyContext {
                 owners: &owners,
                 client_unique_name: processor.client_unique_name(),
-                client_process_id: processor.client_process_id(),
+                client_host_process_id: processor.client_host_process_id(),
+                client_namespace_process_id: processor.client_namespace_process_id(),
                 router: None,
                 backend: None,
             };
@@ -811,7 +812,8 @@ mod tests {
             )
             .unwrap();
         FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: backend.to_owned(),
             policy,
             maximum_pending: 8,
@@ -837,7 +839,8 @@ mod tests {
         policy.add_access(AccessLevel::Own, name.clone()).unwrap();
         policy.add_access(AccessLevel::Talk, name).unwrap();
         FilterProcessor::new(FilterProcessorOptions {
-            client_process_id: None,
+            client_host_process_id: None,
+            client_namespace_process_id: None,
             backend: backend.to_owned(),
             policy,
             maximum_pending: 8,
@@ -1338,7 +1341,8 @@ mod tests {
                     container_owners.clone()
                 };
                 let processor = FilterProcessor::new(FilterProcessorOptions {
-                    client_process_id: Some(42),
+                    client_host_process_id: Some(4100),
+                    client_namespace_process_id: Some(42),
                     backend: backend.to_owned(),
                     policy: policy.clone(),
                     maximum_pending: 8,
@@ -1355,6 +1359,10 @@ mod tests {
             })
             .collect();
         let mut multi = MultiFilterProcessor::new(router, processors, 32, 4096).unwrap();
+        assert!(multi.processors.iter().all(|processor| {
+            processor.client_host_process_id() == Some(4100)
+                && processor.client_namespace_process_id() == Some(42)
+        }));
 
         for request in [
             OwnershipRequest {
@@ -1419,7 +1427,8 @@ mod tests {
                     container_owners.clone()
                 };
                 let processor = FilterProcessor::new(FilterProcessorOptions {
-                    client_process_id: None,
+                    client_host_process_id: None,
+                    client_namespace_process_id: None,
                     backend: backend.to_owned(),
                     policy: policy.clone(),
                     maximum_pending: 8,

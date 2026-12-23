@@ -394,7 +394,7 @@ impl Policy {
             "RequestName" | "ReleaseName" => RuleValidation::authorize_ownership_request(
                 &self.own,
                 call,
-                PidPolicyMatcher::requester_process_id(context),
+                PidPolicyMatcher::namespace_requester_process_id(context),
             ),
             "ListQueuedOwners" => self.authorize_named(
                 call,

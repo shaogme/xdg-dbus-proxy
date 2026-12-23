@@ -6,17 +6,17 @@ use std::{
 };
 
 use libc::{
-    CMSG_DATA, CMSG_FIRSTHDR, CMSG_LEN, CMSG_NXTHDR, CMSG_SPACE, MSG_CTRUNC, MSG_DONTWAIT,
-    MSG_NOSIGNAL, SCM_RIGHTS, SOL_SOCKET, iovec, msghdr, recvmsg, sendmsg, socklen_t,
+    CMSG_DATA, CMSG_FIRSTHDR, CMSG_LEN, CMSG_NXTHDR, CMSG_SPACE, F_GETFD, F_SETFD, FD_CLOEXEC,
+    MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, SCM_RIGHTS, SOL_SOCKET, fcntl, iovec, msghdr, recvmsg,
+    sendmsg, socklen_t,
 };
 
-#[cfg(target_os = "linux")]
-use libc::{MSG_CMSG_CLOEXEC, SCM_CREDENTIALS, SO_PEERCRED, getpid, getsockopt, ucred};
-
-#[cfg(not(target_os = "linux"))]
-use libc::{F_GETFD, F_SETFD, FD_CLOEXEC, fcntl};
-
 use dbus_wire::FdBundle;
+
+#[cfg(target_os = "linux")]
+use libc::{
+    MSG_CMSG_CLOEXEC, POLLIN, SCM_CREDENTIALS, SO_PEERCRED, getpid, getsockopt, poll, pollfd, ucred,
+};
 
 pub const MAX_ANCILLARY_READ_BYTES: usize = 16 * 1024;
 const MAX_RIGHTS_PER_MESSAGE: usize = 253;
@@ -49,6 +49,10 @@ pub struct PeerCredentials {
     pid: u32,
     uid: u32,
     gid: u32,
+}
+
+pub struct PeerPidFd {
+    descriptor: OwnedFd,
 }
 
 impl PeerCredentials {
@@ -107,6 +111,86 @@ impl PeerCredentials {
     #[cfg(test)]
     pub(crate) fn for_test(pid: u32, uid: u32, gid: u32) -> Self {
         Self { pid, uid, gid }
+    }
+}
+
+impl PeerPidFd {
+    pub fn read(socket: BorrowedFd<'_>) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            const SO_PEERPIDFD: i32 = 77;
+
+            let mut descriptor = -1;
+            let mut length = size_of::<RawFd>() as socklen_t;
+            let result = unsafe {
+                getsockopt(
+                    socket.as_raw_fd(),
+                    SOL_SOCKET,
+                    SO_PEERPIDFD,
+                    (&mut descriptor as *mut RawFd).cast(),
+                    &mut length,
+                )
+            };
+            if result < 0 {
+                return Err(Error::last_os_error());
+            }
+            Self::from_getsockopt(descriptor, length as usize)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = socket;
+            Err(Error::new(
+                ErrorKind::Unsupported,
+                "peer PID descriptor lookup is unavailable on this platform",
+            ))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn from_getsockopt(descriptor: RawFd, length: usize) -> Result<Self> {
+        if descriptor < 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "kernel returned an invalid peer PID descriptor",
+            ));
+        }
+        let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
+        if length != size_of::<RawFd>() {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "kernel returned an invalid peer PID descriptor length",
+            ));
+        }
+        set_close_on_exec(descriptor.as_raw_fd())?;
+        Ok(Self { descriptor })
+    }
+
+    pub fn is_alive(&self) -> Result<bool> {
+        #[cfg(target_os = "linux")]
+        {
+            let mut descriptor = pollfd {
+                fd: self.descriptor.as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            };
+            loop {
+                let result = unsafe { poll(&mut descriptor, 1, 0) };
+                if result >= 0 {
+                    return Ok(result == 0);
+                }
+                let error = Error::last_os_error();
+                if error.kind() != ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(Error::new(
+                ErrorKind::Unsupported,
+                "peer PID descriptor checks are unavailable on this platform",
+            ))
+        }
     }
 }
 
@@ -490,7 +574,6 @@ fn send_flags() -> Result<i32> {
     ))
 }
 
-#[cfg(not(target_os = "linux"))]
 fn set_close_on_exec(descriptor: RawFd) -> Result<()> {
     let flags = unsafe { fcntl(descriptor, F_GETFD) };
     if flags < 0 {
@@ -504,16 +587,23 @@ fn set_close_on_exec(descriptor: RawFd) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Write, os::fd::AsFd, os::unix::net::UnixStream};
+    use std::{
+        io::{ErrorKind, Write},
+        os::fd::AsFd,
+        os::unix::net::UnixStream,
+    };
 
-    use super::AncillaryReader;
+    use super::{AncillaryReader, PeerPidFd};
 
     #[cfg(target_os = "linux")]
     use super::AncillaryWriter;
     #[cfg(target_os = "linux")]
-    use libc::{O_CLOEXEC, pipe2};
+    use libc::{F_DUPFD, F_GETFD, FD_CLOEXEC, O_CLOEXEC, fcntl, pipe2};
     #[cfg(target_os = "linux")]
-    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::{
+        mem::size_of,
+        os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    };
 
     #[test]
     fn receive_limited_does_not_read_past_the_available_queue_budget() {
@@ -540,6 +630,50 @@ mod tests {
 
         assert_eq!(chunk.bytes(), bytes);
         assert!(bundle.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn peer_pidfd_is_live_for_a_live_socket_peer_or_reports_unsupported() {
+        let (receiver, _sender) = UnixStream::pair().unwrap();
+
+        match PeerPidFd::read(receiver.as_fd()) {
+            Ok(descriptor) => assert!(descriptor.is_alive().unwrap()),
+            Err(error) => assert_eq!(error.kind(), ErrorKind::Unsupported),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn peer_pidfd_owns_and_closes_a_malformed_returned_descriptor() {
+        let mut pipe = [-1; 2];
+        assert_eq!(unsafe { pipe2(pipe.as_mut_ptr(), 0) }, 0);
+        let descriptor = unsafe { OwnedFd::from_raw_fd(pipe[0]) };
+        drop(unsafe { OwnedFd::from_raw_fd(pipe[1]) });
+        let raw_descriptor = unsafe { fcntl(descriptor.as_raw_fd(), F_DUPFD, 10_000) };
+        assert!(raw_descriptor >= 0);
+        drop(descriptor);
+
+        assert!(PeerPidFd::from_getsockopt(raw_descriptor, size_of::<i32>() + 1).is_err());
+        assert_eq!(unsafe { fcntl(raw_descriptor, F_GETFD) }, -1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn peer_pidfd_is_close_on_exec_and_closes_when_dropped() {
+        let mut pipe = [-1; 2];
+        assert_eq!(unsafe { pipe2(pipe.as_mut_ptr(), 0) }, 0);
+        let descriptor = unsafe { OwnedFd::from_raw_fd(pipe[0]) };
+        drop(unsafe { OwnedFd::from_raw_fd(pipe[1]) });
+        let raw_descriptor = unsafe { fcntl(descriptor.as_raw_fd(), F_DUPFD, 10_000) };
+        assert!(raw_descriptor >= 0);
+        drop(descriptor);
+        let peer_pidfd = PeerPidFd::from_getsockopt(raw_descriptor, size_of::<i32>()).unwrap();
+
+        let flags = unsafe { fcntl(peer_pidfd.descriptor.as_raw_fd(), F_GETFD) };
+        assert_ne!(flags & FD_CLOEXEC, 0);
+        drop(peer_pidfd);
+        assert_eq!(unsafe { fcntl(raw_descriptor, F_GETFD) }, -1);
     }
 
     #[cfg(target_os = "linux")]

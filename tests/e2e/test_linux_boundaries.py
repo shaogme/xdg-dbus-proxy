@@ -1,8 +1,11 @@
 import json
 import os
 import select
+import shutil
 import socket
+import sys
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 
@@ -43,6 +46,114 @@ class LinuxBoundaryTests(E2ECase):
         if payload != b"x":
             self.fail(f"AUTH challenge fixture readiness failed: {self.process_log(process)}")
         return process
+
+    def test_pid_id_ownership_uses_the_clients_pid_namespace_pid(self):
+        unshare = shutil.which("unshare")
+        if unshare is None:
+            self.skipTest("util-linux unshare is unavailable")
+
+        probe = self.launch(
+            "pid-namespace-probe",
+            [
+                unshare,
+                "--user",
+                "--map-root-user",
+                "--pid",
+                "--fork",
+                "--",
+                sys.executable,
+                "-c",
+                "import os; raise SystemExit(os.getpid() != 1)",
+            ],
+        )
+        probe.wait(timeout=TIMEOUT_SECONDS)
+        if probe.returncode != 0:
+            self.skipTest(
+                "the environment cannot create a user and PID namespace: "
+                + self.process_log(probe)
+            )
+
+        backend = self.start_bus("pid-namespace-backend")
+        proxy, _process = self.start_proxy(
+            [{"name": "backend", "address": backend}],
+            self.basic_proxy(
+                "pid-namespace",
+                self.artifact_dir / "pid-namespace.sock",
+                "backend",
+                mode="filter",
+                policy={"own": [{"kind": "pid_id", "base": "org.example.Worker"}]},
+            ),
+        )
+        client_script = textwrap.dedent(
+            """
+            import os
+            import struct
+            import sys
+            from dbus_next import Message
+
+            sys.path.insert(0, "tests/e2e")
+            from raw_client import RawClient
+
+            client = RawClient(sys.argv[1].removeprefix("unix:path="))
+            client.authenticate(int(sys.argv[2]), negotiate_unix_fd=False)
+            client.call_hello()
+
+            def ownership_call(member, name, with_flags, serial):
+                signature = "su" if with_flags else "s"
+                request = Message(
+                    destination="org.freedesktop.DBus",
+                    path="/org/freedesktop/DBus",
+                    serial=serial,
+                    interface="org.freedesktop.DBus",
+                    member=member,
+                    signature=signature,
+                    body=[name, 0] if with_flags else [name],
+                )._marshall()
+                client.connection.sendall(request)
+                reply = client.read_message()
+                while reply[1] == 4:
+                    reply = client.read_message()
+                body_offset = 16 + ((struct.unpack_from("<I", reply, 12)[0] + 7) & ~7)
+                if reply[1] == 3:
+                    return "error", RawClient.message_string_field(reply, 4)
+                if reply[1] != 2:
+                    raise AssertionError(f"unexpected D-Bus reply type: {reply[1]}")
+                return "return", struct.unpack_from("<I", reply, body_offset)[0]
+
+            process_id = os.getpid()
+            valid_name = f"org.example.Worker-{process_id}-1"
+            wrong_name = f"org.example.Worker-{process_id + 1}-1"
+            assert ownership_call("RequestName", valid_name, True, 2) == ("return", 1)
+            assert ownership_call("RequestName", wrong_name, True, 3) == (
+                "error",
+                "org.freedesktop.DBus.Error.AccessDenied",
+            )
+            assert ownership_call("ReleaseName", valid_name, False, 4) == ("return", 1)
+            assert ownership_call("ReleaseName", wrong_name, False, 5) == (
+                "error",
+                "org.freedesktop.DBus.Error.AccessDenied",
+            )
+            client.close()
+            """
+        )
+        process = self.launch(
+            "pid-namespace-client",
+            [
+                unshare,
+                "--user",
+                "--map-root-user",
+                "--pid",
+                "--fork",
+                "--",
+                sys.executable,
+                "-c",
+                client_script,
+                proxy,
+                str(os.getuid()),
+            ],
+        )
+        process.wait(timeout=TIMEOUT_SECONDS)
+        self.assertEqual(process.returncode, 0, self.process_log(process))
 
     def test_auth_lines_split_one_byte_at_a_time_cross_real_bus(self):
         backend = self.start_bus()
