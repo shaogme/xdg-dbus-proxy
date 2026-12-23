@@ -772,6 +772,67 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn peer_authentication_uses_the_relay_process_pid_for_scm_credentials() {
+        let (backend, mut bus_peer) = UnixStream::pair().unwrap();
+        let pass_credentials = 1i32;
+        assert_eq!(
+            unsafe {
+                setsockopt(
+                    bus_peer.as_raw_fd(),
+                    SOL_SOCKET,
+                    SO_PASSCRED,
+                    (&pass_credentials as *const i32).cast(),
+                    size_of_val(&pass_credentials) as socklen_t,
+                )
+            },
+            0
+        );
+        let proxy_pid = unsafe { getpid() };
+        let credentials = PeerCredentials::for_test(
+            u32::try_from(proxy_pid).unwrap() + 1,
+            unsafe { geteuid() },
+            unsafe { getegid() },
+        );
+        let backend_task = spawn(async move {
+            bus_peer.readable().await.unwrap();
+            let (marker, received) = bus_peer
+                .try_io(Interest::READABLE, || receive_peer_credentials(&bus_peer))
+                .unwrap();
+            assert_eq!(marker, 0);
+            assert_eq!(received.pid, unsafe { getpid() });
+            assert_eq!(received.uid, unsafe { geteuid() });
+            assert_eq!(received.gid, unsafe { getegid() });
+            let expected_auth = format!(
+                "AUTH EXTERNAL {}\r\n",
+                AuthenticatedPump::encode_external_identity(unsafe { geteuid() })
+            );
+            let auth = AuthenticatedPump::read_auth_line(&mut bus_peer, 4096)
+                .await
+                .unwrap();
+            assert_eq!(auth, expected_auth.as_bytes());
+            bus_peer
+                .write_all(b"OK 0123456789abcdef0123456789abcdef\r\n")
+                .await
+                .unwrap();
+            let mut begin = [0; 7];
+            bus_peer.read_exact(&mut begin).await.unwrap();
+            assert_eq!(&begin, b"BEGIN\r\n");
+        });
+        let limits = PumpLimits::new(1024, 4, 1024, false).unwrap();
+        let (backend, _) = AuthenticatedPump::authenticate_backend(
+            backend,
+            limits,
+            AuthIdentity::Peer,
+            Some(credentials),
+        )
+        .await
+        .unwrap();
+        drop(backend);
+        backend_task.await.unwrap();
+    }
+
     #[test]
     fn external_identity_hex_encodes_the_decimal_uid_text() {
         assert_eq!(

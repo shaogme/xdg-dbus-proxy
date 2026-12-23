@@ -11,7 +11,7 @@ use libc::{
 };
 
 #[cfg(target_os = "linux")]
-use libc::{MSG_CMSG_CLOEXEC, SCM_CREDENTIALS, SO_PEERCRED, getsockopt, ucred};
+use libc::{MSG_CMSG_CLOEXEC, SCM_CREDENTIALS, SO_PEERCRED, getpid, getsockopt, ucred};
 
 #[cfg(not(target_os = "linux"))]
 use libc::{F_GETFD, F_SETFD, FD_CLOEXEC, fcntl};
@@ -345,10 +345,9 @@ impl AncillaryWriter {
             let peer = self.credentials.ok_or_else(|| {
                 Error::new(ErrorKind::InvalidData, "peer credentials disappeared")
             })?;
-            let pid = i32::try_from(peer.pid)
-                .map_err(|_| Error::new(ErrorKind::InvalidInput, "peer pid is out of range"))?;
             let credential = ucred {
-                pid,
+                // SCM_CREDENTIALS must identify the process sending this message.
+                pid: unsafe { getpid() },
                 uid: peer.uid,
                 gid: peer.gid,
             };

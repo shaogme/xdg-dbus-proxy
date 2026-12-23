@@ -477,7 +477,7 @@ class RealBusTests(E2ECase):
             pid_suffix=True,
         )
         name = f"org.example.Worker-{service.pid}"
-        proxy, _process = self.start_proxy(
+        proxy, process = self.start_proxy(
             [{"name": "backend", "address": backend}],
             self.basic_proxy(
                 "pid-peer-auth",
@@ -494,7 +494,13 @@ class RealBusTests(E2ECase):
         )
 
         async def exercise():
-            bus = await connect_bus(proxy)
+            try:
+                bus = await connect_bus(proxy)
+            except (ConnectionError, TimeoutError) as error:
+                self.fail(
+                    f"peer-authenticated client connection failed ({error}):\n"
+                    f"{self.process_log(process)}"
+                )
             try:
                 reply = await call(bus, name, "Identify")
                 self.assertEqual(expect_method_return(reply, "s"), ["peer-worker"])

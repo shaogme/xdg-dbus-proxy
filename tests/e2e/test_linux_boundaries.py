@@ -269,7 +269,7 @@ class LinuxBoundaryTests(E2ECase):
         raw = RawClient(self.artifact_dir / "peer.sock")
         self.addCleanup(raw.close)
         raw.connection.sendall(b"\0AUTH ANONYMOUS\r\n")
-        self.assertEqual(raw.connection.recv(32), b"")
+        raw.wait_closed()
         raw.close()
 
         forged = RawClient(self.artifact_dir / "peer.sock")

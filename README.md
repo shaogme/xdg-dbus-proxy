@@ -199,8 +199,10 @@ configuration shape.
 
 The default `auth_identity` is `proxy`: the proxy authenticates to its backend
 as its effective user. With `auth_identity=peer`, the proxy uses the accepted
-client connection's kernel-reported identity; this is Linux-only and fails
-closed if credentials cannot be obtained or relayed.
+client connection's kernel-reported UID and GID for backend authentication; the
+backend sees the proxy process as the kernel peer because Linux only permits an
+unprivileged sender to pass its own PID. This is Linux-only and fails closed if
+the credentials cannot be obtained or relayed.
 
 The global `--fd=FD` option writes one readiness byte after listeners and
 required filtered-backend owner monitors are ready. The process exits when the
