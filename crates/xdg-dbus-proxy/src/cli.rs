@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsString,
     fs::File,
@@ -19,7 +19,7 @@ use proxy_policy::{
 
 use crate::{
     config::Config,
-    logging::LoggingConfig,
+    logging::{LogCategory, LogFormat, LogLevel, LoggingConfig, MessageHeader},
     runtime::{ListenerPlan, ProxyPlan, RunPlan, Runtime, RuntimeLimits},
 };
 use tokio::runtime::Builder;
@@ -38,7 +38,10 @@ Global options:
 
 Proxy options (apply to the preceding ADDRESS PATH pair):
   --filter                       Enable policy filtering
-  --log                          Enable diagnostic logging
+  --log-level=LEVEL              Set error, warn, info, debug, or trace logging
+  --log-format=FORMAT            Set text or json logging output
+  --log-category=CATEGORY        Enable a logging category; repeatable and required with --log-*
+  --log-message-header=FIELD     Allow one D-Bus header field in message logs; repeatable
   --see=NAME                     Grant SEE access; use :* for unique names; repeatable
   --talk=NAME                    Grant TALK access; use :* for all unique names; repeatable
   --start-service=NAME           Allow StartServiceByName for this exact well-known name; repeatable
@@ -61,7 +64,10 @@ struct ProxyOptions {
     address: OsString,
     path: PathBuf,
     filter: bool,
-    log: bool,
+    log_level: Option<LogLevel>,
+    log_format: Option<LogFormat>,
+    log_categories: Vec<LogCategory>,
+    log_message_headers: Vec<MessageHeader>,
     remove_stale_socket: bool,
     auth_identity: String,
     see: Vec<PolicyNameSelector>,
@@ -176,6 +182,12 @@ impl Options {
                     state.apply_proxy_option(text)?;
                     continue;
                 }
+                if text == "--log" {
+                    return Err(legacy_log_error());
+                }
+                if text.starts_with("--log") {
+                    return Err(format!("unknown or malformed logging option: {text}"));
+                }
                 if state.options.proxies.is_empty() && state.global_options_open {
                     state.push_operand(argument)?;
                     continue;
@@ -258,7 +270,10 @@ impl ParseState {
                 address,
                 path: PathBuf::from(operand),
                 filter: false,
-                log: false,
+                log_level: None,
+                log_format: None,
+                log_categories: Vec::new(),
+                log_message_headers: Vec::new(),
                 remove_stale_socket: false,
                 auth_identity: String::from("proxy"),
                 see: Vec::new(),
@@ -282,7 +297,39 @@ impl ParseState {
             .ok_or_else(|| "proxy option must follow an ADDRESS PATH pair".to_owned())?;
         match text {
             "--filter" => proxy.filter = true,
-            "--log" => proxy.log = true,
+            "--log" => return Err(legacy_log_error()),
+            value if value.starts_with("--log-level=") => {
+                let level = &value[12..];
+                proxy.log_level = Some(
+                    LogLevel::parse(level)
+                        .ok_or_else(|| format!("--log-level has unknown value {level}"))?,
+                );
+            }
+            value if value.starts_with("--log-format=") => {
+                let format = &value[13..];
+                proxy.log_format = Some(
+                    LogFormat::parse(format)
+                        .ok_or_else(|| format!("--log-format has unknown value {format}"))?,
+                );
+            }
+            value if value.starts_with("--log-category=") => {
+                let name = &value[15..];
+                let category = LogCategory::parse(name)
+                    .ok_or_else(|| format!("--log-category has unknown category {name}"))?;
+                if proxy.log_categories.contains(&category) {
+                    return Err(format!("--log-category repeats category {name}"));
+                }
+                proxy.log_categories.push(category);
+            }
+            value if value.starts_with("--log-message-header=") => {
+                let name = &value[21..];
+                let header = MessageHeader::parse(name)
+                    .ok_or_else(|| format!("--log-message-header has unknown field {name}"))?;
+                if proxy.log_message_headers.contains(&header) {
+                    return Err(format!("--log-message-header repeats field {name}"));
+                }
+                proxy.log_message_headers.push(header);
+            }
             "--sloppy-names" => {
                 return Err(
                     "--sloppy-names was removed; use --see=:* to grant SEE to unique names"
@@ -382,6 +429,32 @@ impl ProxyOptions {
             Vec::new(),
         )
         .map_err(|error| format!("cannot build default route: {error:?}"))?;
+        let logging = if self.log_categories.is_empty() {
+            if self.log_level.is_some()
+                || self.log_format.is_some()
+                || !self.log_message_headers.is_empty()
+            {
+                return Err(
+                    "using any --log-* option requires at least one --log-category".to_owned(),
+                );
+            }
+            LoggingConfig::disabled()
+        } else {
+            let mut seen_categories = HashSet::new();
+            if self
+                .log_categories
+                .iter()
+                .any(|category| !seen_categories.insert(*category))
+            {
+                return Err("--log-category values must not repeat".to_owned());
+            }
+            LoggingConfig::new_with_headers(
+                self.log_level.unwrap_or(LogLevel::Info),
+                self.log_format.unwrap_or(LogFormat::Json),
+                self.log_categories,
+                self.log_message_headers,
+            )
+        };
         Ok(ProxyPlan {
             proxy_name: format!("proxy-{index}"),
             backend_addresses: HashMap::from([(String::from("default"), address.clone())]),
@@ -391,7 +464,7 @@ impl ProxyOptions {
                 remove_stale_socket: self.remove_stale_socket,
             },
             filter: self.filter,
-            logging: LoggingConfig::legacy_cli(self.log),
+            logging,
             auth_identity: self.auth_identity,
             policy,
             router,
@@ -519,6 +592,10 @@ fn is_proxy_option(text: &str) -> bool {
         text,
         "--filter" | "--log" | "--sloppy-names" | "--remove-stale-socket"
     ) || [
+        "--log-level=",
+        "--log-format=",
+        "--log-category=",
+        "--log-message-header=",
         "--see=",
         "--talk=",
         "--start-service=",
@@ -529,6 +606,11 @@ fn is_proxy_option(text: &str) -> bool {
     ]
     .iter()
     .any(|option| text.starts_with(option))
+}
+
+fn legacy_log_error() -> String {
+    "--log was removed; use --log-level, --log-format, and one or more --log-category options"
+        .to_owned()
 }
 
 fn update_argument_position(
@@ -638,7 +720,7 @@ mod tests {
     };
 
     use super::{Application, MAX_ARGUMENT_FD_BYTES, MAX_ARGUMENT_FD_COUNT, Options, Request};
-    use crate::logging::{LogCategory, LogFormat, LogLevel};
+    use crate::logging::{LogCategory, LogFormat, LogLevel, MessageHeader};
     use proxy_policy::NamePatternKind;
 
     fn argument_reader(contents: &[u8]) -> UnixStream {
@@ -790,7 +872,8 @@ mod tests {
                 "--talk=org.example.Other",
                 "unix:path=/run/b",
                 "/tmp/b.sock",
-                "--log",
+                "--log-category=connection",
+                "--log-format=text",
             ]
             .map(OsString::from)
             .to_vec(),
@@ -803,16 +886,21 @@ mod tests {
         assert!(options.proxies[0].filter);
         assert_eq!(options.proxies[0].talk.len(), 2);
         assert!(!options.proxies[1].filter);
-        assert!(options.proxies[1].log);
+        assert_eq!(
+            options.proxies[1].log_categories,
+            vec![LogCategory::Connection]
+        );
     }
 
     #[test]
-    fn legacy_logging_profile_and_proxy_names_are_deterministic() {
+    fn cli_logging_uses_shared_defaults_and_proxy_names_are_deterministic() {
         let request = Options::parse(
             [
                 "unix:path=/run/a",
                 "/tmp/a.sock",
-                "--log",
+                "--log-category=message",
+                "--log-message-header=interface",
+                "--log-message-header=member",
                 "unix:path=/run/b",
                 "/tmp/b.sock",
             ]
@@ -826,20 +914,42 @@ mod tests {
         let plan = options.into_plan().unwrap();
         assert_eq!(plan.proxies[0].proxy_name, "proxy-1");
         assert_eq!(plan.proxies[1].proxy_name, "proxy-2");
-        let profile = &plan.proxies[0].logging;
-        assert_eq!(profile.level(), LogLevel::Debug);
-        assert_eq!(profile.format(), LogFormat::Text);
-        for category in [
-            LogCategory::Lifecycle,
-            LogCategory::Connection,
-            LogCategory::Authentication,
-            LogCategory::Routing,
-            LogCategory::Policy,
-        ] {
-            assert!(profile.includes(category));
-        }
-        assert!(!profile.includes(LogCategory::Message));
+        let logging = &plan.proxies[0].logging;
+        assert_eq!(logging.level(), LogLevel::Info);
+        assert_eq!(logging.format(), LogFormat::Json);
+        assert!(logging.includes(LogCategory::Message));
+        assert_eq!(
+            logging.message_headers(),
+            &[MessageHeader::Interface, MessageHeader::Member]
+        );
         assert!(!plan.proxies[1].logging.has_events());
+    }
+
+    #[test]
+    fn removed_log_option_and_missing_categories_have_migration_errors() {
+        let removed = Options::parse(
+            ["unix:path=/run/a", "/tmp/a.sock", "--log"]
+                .map(OsString::from)
+                .to_vec(),
+        )
+        .unwrap_err();
+        assert!(removed.contains("--log was removed"));
+        assert!(removed.contains("--log-category"));
+
+        let request = Options::parse(
+            ["unix:path=/run/a", "/tmp/a.sock", "--log-level=debug"]
+                .map(OsString::from)
+                .to_vec(),
+        )
+        .unwrap();
+        let Request::Start(options) = request else {
+            panic!("expected proxy start request");
+        };
+        let error = match options.into_plan() {
+            Ok(_) => panic!("logging without a category unexpectedly parsed"),
+            Err(error) => error,
+        };
+        assert!(error.contains("requires at least one --log-category"));
     }
 
     #[test]

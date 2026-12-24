@@ -118,8 +118,7 @@ impl OwnerMonitor {
     pub(crate) async fn initialize(&mut self) -> Result<(UnixStream, FrameDecoder)> {
         let result = self.initialize_inner().await;
         if let Err(error) = &result {
-            self.logger
-                .listener_failed(Some(&self.backend), error.kind());
+            self.logger.listener_failed(Some(&self.backend), error);
         }
         result
     }
@@ -205,7 +204,7 @@ impl OwnerMonitor {
         let logger = self.logger.clone();
         let result = self.run_inner(stream, decoder, shutdown).await;
         if let Err(error) = &result {
-            logger.listener_failed(Some(&backend), error.kind());
+            logger.listener_failed(Some(&backend), error);
         }
         result
     }

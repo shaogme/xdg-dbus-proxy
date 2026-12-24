@@ -39,10 +39,22 @@ its write end.
 .B --filter
 Enable the filtering policy for the preceding ADDRESS PATH pair.
 .TP
-.B --log
-Enable the fixed debug-level text profile for lifecycle, connection,
-authentication, routing, and policy events for the preceding proxy. Message
-header logging remains disabled.
+.BI --log-level= LEVEL
+Set the preceding proxy's log level to error, warn, info, debug, or trace.
+Defaults to info when logging is configured.
+.TP
+.BI --log-format= FORMAT
+Set the preceding proxy's log format to json or text. Defaults to json.
+.TP
+.BI --log-category= CATEGORY
+Enable one logging category. Repeatable. At least one category is required
+when any --log option is used. Categories are lifecycle, connection,
+authentication, backend, routing, policy, dynamic_policy, protocol, resource,
+message, and logging.
+.TP
+.BI --log-message-header= FIELD
+Allow path, interface, member, sender, or destination in trace message logs.
+Repeatable; no message headers are logged by default.
 .TP
 .BI --see= NAME
 Grant SEE access to a well-known name pattern or use :* for every valid unique
@@ -115,10 +127,16 @@ fanned out. Ordinary calls without a destination use default_backend.
 The JSON schema is docs/schemas/proxy-config-v1.schema.json in the source
 distribution. Configuration uses UTF-8 JSON, version 1, and rejects unknown
 fields and duplicate object keys. Listener kinds are path, fd, and systemd.
-Each proxy may define a log object with required level, format, and events
-fields. Records go to stderr; message events require trace and may expose D-Bus
-header metadata. Message bodies, credentials, FD contents, backend addresses,
-peer IDs, and raw operating system error text are not logged.
+Each proxy may define a log object with required level, format, and nonempty
+categories fields, plus an optional message_headers allowlist. Records go to
+stderr. JSONL records include schema_version 1, timestamp, level, category,
+event, process ID, and proxy. Message events require trace; selected D-Bus
+header metadata is emitted only by explicit allowlist. Message bodies,
+authentication data, FD contents, backend addresses, peer credentials, and raw
+operating system error text are not logged. The root configuration version
+remains 1, but this logging configuration is incompatible with the former
+version 1 shape: rename log.events to log.categories and replace --log with
+explicit level, format, and category options.
 .SH EXIT STATUS
 Returns 0 after orderly stop or successful help/version output. Invalid input,
 startup failure, readiness write failure, and runtime listener failure return

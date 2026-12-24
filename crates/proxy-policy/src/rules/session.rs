@@ -65,6 +65,10 @@ impl SessionPolicyState {
         self.match_rules.len()
     }
 
+    pub fn subscription_limit(&self) -> usize {
+        MAX_MATCH_RULES_PER_SESSION
+    }
+
     pub fn reserve_subscription(&mut self) -> bool {
         if self
             .match_rules

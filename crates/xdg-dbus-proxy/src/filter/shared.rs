@@ -10,7 +10,9 @@ use dbus_wire::{
 use proxy_policy::Router;
 use proxy_transport::{FrameDestination, OutboundFrame};
 
-const BUS_NAME: &str = "org.freedesktop.DBus";
+pub(super) const BUS_NAME: &str = "org.freedesktop.DBus";
+pub(super) const BUS_ERROR_ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
+pub(super) const BUS_ERROR_LIMITS_EXCEEDED: &str = "org.freedesktop.DBus.Error.LimitsExceeded";
 
 pub(super) struct FrameTools;
 

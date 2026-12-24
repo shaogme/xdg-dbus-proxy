@@ -27,7 +27,7 @@ or an operating-system package.
 - Pathname, inherited-FD, and systemd socket-activated listeners.
 - D-Bus Unix file-descriptor forwarding when both sides negotiate it.
 - Bounded message, queue, connection, reply, and descriptor resources.
-- Text or JSON diagnostic logging with selectable event categories.
+- Text or JSON logging with selectable categories and message-header allowlists.
 
 ## Requirements
 
@@ -242,6 +242,13 @@ one filtered bus view, with session-scoped unique-name mappings. See the
 definitions and examples, and the
 [version 1 JSON Schema](docs/schemas/proxy-config-v1.schema.json) for the
 configuration shape.
+
+Logging is configured per proxy with `level`, `format`, and one or more
+`categories`. The `message_headers` allowlist defaults to empty. Positional
+logging uses `--log-level`, `--log-format`, and repeatable `--log-category`
+options. Configuration `version` remains `1`, but `log.events` and the old
+`--log` shortcut have been removed; migrate them to `log.categories` and
+explicit CLI options.
 
 ## Authentication and readiness
 

@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use dbus_wire::Header;
 use proxy_policy::{
     ManagementDecision, MessageRule, OwnerTracker, RouteError, RouteTarget, Router,
@@ -114,15 +116,30 @@ impl ClientCallPolicy {
         } else if let Some(dynamic_policy) = context.dynamic_policy {
             let mut allowed = false;
             for (name, rule) in context.matching_rules {
-                match dynamic_policy
+                let started = Instant::now();
+                let decision = dynamic_policy
                     .decide(DynamicCall {
                         name: &name,
                         header: context.header,
                         body: context.body,
                         rule: &rule,
                     })
-                    .await
-                {
+                    .await;
+                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let (result, error) = match &decision {
+                    Ok(DynamicDecision::Allow) => ("allow", None),
+                    Ok(DynamicDecision::Deny) => ("deny", None),
+                    Ok(DynamicDecision::Synthetic { .. }) => ("synthetic", None),
+                    Err(DynamicPolicyError::Timeout) => ("timeout", Some("timed_out")),
+                    Err(error) => ("error", Some(Self::dynamic_policy_error(*error))),
+                };
+                context.logger.dynamic_policy_result(
+                    context.session_id,
+                    result,
+                    duration_ms,
+                    error,
+                );
+                match decision {
                     Ok(DynamicDecision::Allow) => {
                         reason = PolicyLogReason::DynamicPolicyAllow;
                         allowed = true;
@@ -205,6 +222,22 @@ impl ClientCallPolicy {
                 PolicyLogReason::ManagementInvalidMatchRule,
             ),
             ManagementDecision::Deny => (LogDecision::Deny, PolicyLogReason::ManagementAllowlist),
+        }
+    }
+
+    fn dynamic_policy_error(error: DynamicPolicyError) -> &'static str {
+        match error {
+            DynamicPolicyError::InvalidConfig => "invalid_config",
+            DynamicPolicyError::InvalidSocketPath => "invalid_socket_path",
+            DynamicPolicyError::Io => "io_error",
+            DynamicPolicyError::Timeout => "timed_out",
+            DynamicPolicyError::UnauthorizedPeer => "unauthorized_peer",
+            DynamicPolicyError::FrameTooLarge => "frame_too_large",
+            DynamicPolicyError::InvalidRequest => "invalid_request",
+            DynamicPolicyError::InvalidResponse => "invalid_response",
+            DynamicPolicyError::CorrelationMismatch => "correlation_mismatch",
+            DynamicPolicyError::InvalidSyntheticReply => "invalid_synthetic_reply",
+            DynamicPolicyError::UnsupportedPlatform => "unsupported_platform",
         }
     }
 }

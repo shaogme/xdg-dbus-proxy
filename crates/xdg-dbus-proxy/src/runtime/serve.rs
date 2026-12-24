@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    logging::LogHandle,
+    logging::{LogError, LogHandle},
     runtime::session::{SessionConfig, SessionRunner},
 };
 use proxy_transport::ReadinessFd;
@@ -21,7 +21,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{PreparedProxy, Runtime, RuntimeLimits};
+use super::{PreparedProxy, RuntimeLimits};
 
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -115,7 +115,11 @@ impl ListenerService {
                         };
                         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
                         let Ok(permit) = Arc::clone(&sessions).try_acquire_owned() else {
-                            logger.session_rejected(session_id);
+                            logger.session_rejected(
+                                session_id,
+                                limits.max_connections,
+                                limits.max_connections.saturating_add(1),
+                            );
                             drop(client);
                             continue;
                         };
@@ -146,8 +150,12 @@ impl ListenerService {
                                 },
                             )
                             .await;
-                            let (reason, error_kind) = session_end(&result);
-                            session_logger.session_closed(session_id, reason, error_kind);
+                            let reason = session_end(&result);
+                            let error = result
+                                .as_ref()
+                                .err()
+                                .map(|error| LogError::from_io("session", error));
+                            session_logger.session_closed(session_id, reason, error);
                             session_id
                         });
                         session_ids.insert(task.id(), session_id);
@@ -157,7 +165,11 @@ impl ListenerService {
                             Ok((task_id, _)) => { session_ids.remove(&task_id); }
                             Err(error) => {
                                 if let Some(session_id) = session_ids.remove(&error.id()) {
-                                    logger.session_closed(session_id, "protocol_error", Some("task_failed"));
+                                    logger.session_closed(
+                                        session_id,
+                                        "protocol_error",
+                                        Some(LogError::from_task("session_task", "task_failed")),
+                                    );
                                 }
                             }
                         }
@@ -168,10 +180,10 @@ impl ListenerService {
         .await;
         let cleanup_result = listener.close();
         if let Err(error) = &listener_result {
-            logger.listener_failed(None, error.kind());
+            logger.listener_failed(None, error);
         }
         if let Err(error) = &cleanup_result {
-            logger.listener_failed(None, error.kind());
+            logger.listener_failed(None, error);
         }
         match (listener_result, cleanup_result) {
             (Ok(()), Ok(())) => Ok(()),
@@ -232,12 +244,11 @@ impl ListenerService {
     }
 }
 
-fn session_end(result: &Result<()>) -> (&'static str, Option<&'static str>) {
+fn session_end(result: &Result<()>) -> &'static str {
     let Err(error) = result else {
-        return ("eof", None);
+        return "eof";
     };
-    let error_kind = Runtime::stable_error_kind(error.kind());
-    let reason = match error.kind() {
+    match error.kind() {
         ErrorKind::TimedOut => "timeout",
         ErrorKind::Interrupted => "cancelled",
         ErrorKind::InvalidData | ErrorKind::InvalidInput | ErrorKind::PermissionDenied => {
@@ -245,8 +256,7 @@ fn session_end(result: &Result<()>) -> (&'static str, Option<&'static str>) {
         }
         ErrorKind::UnexpectedEof => "eof",
         _ => "io_error",
-    };
-    (reason, Some(error_kind))
+    }
 }
 
 async fn drain_sessions(
@@ -290,6 +300,10 @@ fn log_join_error(session_ids: &mut HashMap<Id, u64>, logger: &LogHandle, error:
         } else {
             ("protocol_error", "task_failed")
         };
-        logger.session_closed(session_id, reason, Some(error_kind));
+        logger.session_closed(
+            session_id,
+            reason,
+            Some(LogError::from_task("session_task", error_kind)),
+        );
     }
 }

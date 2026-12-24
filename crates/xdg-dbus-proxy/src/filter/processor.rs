@@ -8,10 +8,13 @@ pub(crate) use state::FilterProcessorOptions;
 use backend::{BackendFrameContext, BackendFrameProcessor};
 use client_policy::{CallPolicyContext, ClientCallPolicy};
 use owner_snapshot::OwnerSnapshot;
-use state::{CallRouteContext, ClientCallKind, ExpiredReplies, MatchChange, PendingClientCall};
+use state::{
+    CallRouteContext, ClientCallKind, ExpiredReplies, FrameLogDirection, MatchChange,
+    PendingClientCall,
+};
 
 use crate::{
-    filter::shared::FrameTools,
+    filter::shared::{BUS_ERROR_ACCESS_DENIED, BUS_ERROR_LIMITS_EXCEEDED, BUS_NAME, FrameTools},
     logging::{FrameLogData, LogDecision, LogHandle, PolicyLogData, PolicyLogReason},
 };
 
@@ -35,11 +38,8 @@ use proxy_runtime::{
 };
 use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor, OutboundFrame};
 
-const BUS_NAME: &str = "org.freedesktop.DBus";
-const BUS_ERROR_ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 const BUS_ERROR_INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 const BUS_ERROR_MATCH_RULE: &str = "org.freedesktop.DBus.Error.MatchRuleInvalid";
-const BUS_ERROR_LIMITS_EXCEEDED: &str = "org.freedesktop.DBus.Error.LimitsExceeded";
 pub(super) const BUS_ERROR_NAME_NOT_FOUND: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 
 pub(crate) struct FilterProcessor {
@@ -59,6 +59,7 @@ pub(crate) struct FilterProcessor {
     defer_match_changes: bool,
     dynamic_policy: Option<DynamicPolicyClient>,
     next_internal_client_serial: u32,
+    maximum_pending: usize,
     maximum_names: usize,
     reply_timeout: Duration,
     owner_snapshot: OwnerSnapshot,
@@ -67,18 +68,6 @@ pub(crate) struct FilterProcessor {
 }
 
 impl FilterProcessor {
-    pub(super) fn bus_name() -> &'static str {
-        BUS_NAME
-    }
-
-    pub(super) fn access_denied_error_name() -> &'static str {
-        BUS_ERROR_ACCESS_DENIED
-    }
-
-    pub(super) fn limits_exceeded_error_name() -> &'static str {
-        BUS_ERROR_LIMITS_EXCEEDED
-    }
-
     pub(crate) fn new(options: FilterProcessorOptions) -> Result<Self> {
         let owner_lease = options.owners.attach_session();
         let client_replies = ReplyState::new(options.maximum_pending, options.reply_timeout)
@@ -102,6 +91,7 @@ impl FilterProcessor {
             defer_match_changes: false,
             dynamic_policy: options.dynamic_policy.map(DynamicPolicyClient::new),
             next_internal_client_serial: u32::MAX,
+            maximum_pending: options.maximum_pending,
             maximum_names: options.maximum_names,
             reply_timeout: options.reply_timeout,
             owner_snapshot: OwnerSnapshot::default(),
@@ -136,6 +126,22 @@ impl FilterProcessor {
 
     pub(super) fn session_id(&self) -> u64 {
         self.session_id
+    }
+
+    pub(super) fn log_forwarded_frame(
+        &self,
+        direction: &'static str,
+        frame_bytes: usize,
+        header: &Header,
+        backend: Option<&str>,
+    ) {
+        self.logger.forwarded_frame(FrameLogData {
+            session_id: self.session_id,
+            direction,
+            frame_bytes,
+            backend,
+            header: Some(header),
+        });
     }
 
     pub(super) fn log_policy_decision(
@@ -440,6 +446,13 @@ impl FilterProcessor {
                     let is_remove_match = matches!(&kind, ClientCallKind::RemoveMatch(_));
                     if is_add_match || is_remove_match {
                         if is_add_match && !self.session.reserve_subscription() {
+                            let configured = self.session.subscription_limit();
+                            self.logger.resource_limit_reached(
+                                self.session_id,
+                                "match_rules_per_session",
+                                configured,
+                                configured.saturating_add(1),
+                            );
                             return FrameTools::synthetic_error(
                                 &request_header,
                                 BUS_ERROR_LIMITS_EXCEEDED,
@@ -657,6 +670,14 @@ impl FilterProcessor {
                 Err(ReplyStateError::SerialMap(
                     SerialMapError::AtCapacity | SerialMapError::Exhausted,
                 )) => {
+                    if self.client_replies.pending_len() >= self.maximum_pending {
+                        self.logger.resource_limit_reached(
+                            self.session_id,
+                            "pending_replies_per_session",
+                            self.maximum_pending,
+                            self.client_replies.pending_len().saturating_add(1),
+                        );
+                    }
                     if matches!(&kind, ClientCallKind::AddMatch(_)) {
                         self.session.cancel_subscription_reservation();
                     }
@@ -768,10 +789,7 @@ impl FrameProcessor for FilterProcessor {
         Box::pin(async move {
             let now = Instant::now();
             self.expire_reply_state(now);
-            let log_metadata = self
-                .logger
-                .message_enabled()
-                .then(|| (frame.bytes().len(), frame.header().clone()));
+            let log_header = frame.header().clone();
             let output = match direction {
                 FrameDirection::ClientToBackend => {
                     self.process_client_frame(frame, descriptors).await
@@ -780,36 +798,27 @@ impl FrameProcessor for FilterProcessor {
                     self.process_backend_frame(frame, descriptors)
                 }
             }?;
-            if let Some((frame_bytes, header)) = log_metadata
-                && output.iter().any(|frame| match direction {
+            for outbound in &output {
+                let forwarded = match direction {
                     FrameDirection::ClientToBackend => matches!(
-                        frame.destination(),
+                        outbound.destination(),
                         FrameDestination::Backend | FrameDestination::BackendAt(_)
                     ),
                     FrameDirection::BackendToClient | FrameDirection::BackendToClientAt(_) => {
-                        frame.destination() == FrameDestination::Client
+                        outbound.destination() == FrameDestination::Client
                     }
-                })
-            {
-                self.logger.forwarded_frame(FrameLogData {
-                    session_id: self.session_id,
-                    direction: frame_direction_label(direction),
-                    frame_bytes,
-                    backend: Some(&self.backend),
-                    header: Some(&header),
-                });
+                };
+                if forwarded {
+                    self.log_forwarded_frame(
+                        FrameLogDirection::label(direction),
+                        outbound.bytes().len(),
+                        &log_header,
+                        Some(&self.backend),
+                    );
+                }
             }
             Ok(output)
         })
-    }
-}
-
-fn frame_direction_label(direction: FrameDirection) -> &'static str {
-    match direction {
-        FrameDirection::ClientToBackend => "client_to_backend",
-        FrameDirection::BackendToClient | FrameDirection::BackendToClientAt(_) => {
-            "backend_to_client"
-        }
     }
 }
 
@@ -823,6 +832,9 @@ impl Drop for FilterProcessor {
 
 #[cfg(test)]
 mod tests {
+    #[path = "test_helpers.rs"]
+    mod helpers;
+
     use std::{os::fd::OwnedFd, time::Duration};
 
     use crate::logging::LogHandle;
@@ -837,142 +849,12 @@ mod tests {
 
     use tokio::time::sleep;
 
-    use super::{FilterProcessor, FilterProcessorOptions, FrameTools};
+    use super::{
+        BUS_ERROR_ACCESS_DENIED, BUS_ERROR_LIMITS_EXCEEDED, BUS_NAME, FilterProcessor,
+        FilterProcessorOptions, FrameTools,
+    };
 
-    fn default_router() -> Router {
-        Router::new(
-            [String::from("backend")],
-            Some(String::from("backend")),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .unwrap()
-    }
-
-    fn message_call(serial: u32, destination: &str, member: &str) -> Vec<u8> {
-        MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
-            .path("/org/example/Service")
-            .interface("org.example.Service")
-            .member(member)
-            .destination(destination)
-            .build()
-            .unwrap()
-    }
-
-    fn add_match_call(serial: u32, rule: &str) -> Vec<u8> {
-        match_rule_call(serial, "AddMatch", rule)
-    }
-
-    fn remove_match_call(serial: u32, rule: &str) -> Vec<u8> {
-        match_rule_call(serial, "RemoveMatch", rule)
-    }
-
-    fn match_rule_call(serial: u32, member: &str, rule: &str) -> Vec<u8> {
-        MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
-            .path("/org/freedesktop/DBus")
-            .interface("org.freedesktop.DBus")
-            .member(member)
-            .destination("org.freedesktop.DBus")
-            .signature("s")
-            .body(MessageBuilder::encode_string(rule, ByteOrder::Little).unwrap())
-            .build()
-            .unwrap()
-    }
-
-    fn management_su_call(serial: u32, member: &str, name: &str, flags: u32) -> Vec<u8> {
-        let mut body = MessageBuilder::encode_string(name, ByteOrder::Little).unwrap();
-        while body.len() % 4 != 0 {
-            body.push(0);
-        }
-        body.extend_from_slice(&flags.to_le_bytes());
-        MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
-            .path("/org/freedesktop/DBus")
-            .interface("org.freedesktop.DBus")
-            .member(member)
-            .destination("org.freedesktop.DBus")
-            .signature("su")
-            .body(body)
-            .build()
-            .unwrap()
-    }
-
-    fn management_s_call(serial: u32, member: &str, name: &str) -> Vec<u8> {
-        MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
-            .path("/org/freedesktop/DBus")
-            .interface("org.freedesktop.DBus")
-            .member(member)
-            .destination("org.freedesktop.DBus")
-            .signature("s")
-            .body(MessageBuilder::encode_string(name, ByteOrder::Little).unwrap())
-            .build()
-            .unwrap()
-    }
-
-    fn processor_with_talk() -> FilterProcessor {
-        let mut policy = Policy::new();
-        policy
-            .add_access(
-                AccessLevel::Talk,
-                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
-            )
-            .unwrap();
-        FilterProcessor::new(FilterProcessorOptions {
-            client_host_process_id: None,
-            client_namespace_process_id: None,
-            backend: String::from("backend"),
-            policy,
-            maximum_pending: 8,
-            reply_timeout: Duration::from_secs(30),
-            maximum_names: 32,
-            router: default_router(),
-            dynamic_policy: None,
-            session_id: 0,
-            logger: LogHandle::disabled("test"),
-            owners: SharedOwnerTracker::new(32).unwrap(),
-        })
-        .unwrap()
-    }
-
-    fn processor_with_policy(policy: Policy) -> FilterProcessor {
-        FilterProcessor::new(FilterProcessorOptions {
-            client_host_process_id: None,
-            client_namespace_process_id: None,
-            backend: String::from("backend"),
-            policy,
-            maximum_pending: 8,
-            reply_timeout: Duration::from_secs(30),
-            maximum_names: 32,
-            router: default_router(),
-            dynamic_policy: None,
-            session_id: 0,
-            logger: LogHandle::disabled("test"),
-            owners: SharedOwnerTracker::new(32).unwrap(),
-        })
-        .unwrap()
-    }
-
-    fn backend_callback(serial: u32) -> Vec<u8> {
-        MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
-            .path("/org/example/Service")
-            .interface("org.example.Service")
-            .member("Callback")
-            .sender(":1.42")
-            .destination(":1.10")
-            .build()
-            .unwrap()
-    }
-
-    fn backend_unicast_signal(serial: u32) -> Vec<u8> {
-        MessageBuilder::new(MessageKind::Signal, serial, ByteOrder::Little)
-            .path("/org/example/Events")
-            .interface("org.example.Events")
-            .member("Changed")
-            .sender(":1.42")
-            .destination(":1.10")
-            .build()
-            .unwrap()
-    }
+    use self::helpers::ProcessorTestHelpers as Helpers;
 
     #[tokio::test]
     async fn owner_snapshot_reuses_the_deadline_started_by_hello() {
@@ -984,7 +866,7 @@ mod tests {
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(1),
             maximum_names: 32,
-            router: default_router(),
+            router: Helpers::default_router(),
             dynamic_policy: None,
             session_id: 0,
             logger: LogHandle::disabled("test"),
@@ -1138,14 +1020,18 @@ mod tests {
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
-            router: default_router(),
+            router: Helpers::default_router(),
             dynamic_policy: None,
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
         })
         .unwrap();
-        let frame = Frame::parse(message_call(17, "org.example.Service", "Ping"), 1024).unwrap();
+        let frame = Frame::parse(
+            Helpers::message_call(17, "org.example.Service", "Ping"),
+            1024,
+        )
+        .unwrap();
         let output = processor
             .process(
                 FrameDirection::ClientToBackend,
@@ -1159,10 +1045,7 @@ mod tests {
         let denied = Frame::parse(denied_bytes, 1024).unwrap();
         assert_eq!(denied.header().kind(), MessageKind::Error);
         assert_eq!(denied.header().reply_serial(), Some(17));
-        assert_eq!(
-            denied.header().error_name(),
-            Some(FilterProcessor::access_denied_error_name())
-        );
+        assert_eq!(denied.header().error_name(), Some(BUS_ERROR_ACCESS_DENIED));
     }
 
     #[tokio::test]
@@ -1185,7 +1068,7 @@ mod tests {
                 maximum_pending: 8,
                 reply_timeout: Duration::from_secs(30),
                 maximum_names: 32,
-                router: default_router(),
+                router: Helpers::default_router(),
                 dynamic_policy: None,
                 session_id: 0,
                 logger: LogHandle::disabled("test"),
@@ -1195,7 +1078,8 @@ mod tests {
             let output = processor
                 .process(
                     FrameDirection::ClientToBackend,
-                    Frame::parse(management_su_call(1, "RequestName", name, 0), 1024).unwrap(),
+                    Frame::parse(Helpers::management_su_call(1, "RequestName", name, 0), 1024)
+                        .unwrap(),
                     Vec::new(),
                 )
                 .await
@@ -1223,7 +1107,7 @@ mod tests {
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
-            router: default_router(),
+            router: Helpers::default_router(),
             dynamic_policy: None,
             session_id: 0,
             logger: LogHandle::disabled("test"),
@@ -1234,7 +1118,7 @@ mod tests {
             .process(
                 FrameDirection::ClientToBackend,
                 Frame::parse(
-                    management_s_call(1, "ReleaseName", "org.example.Worker-42-1"),
+                    Helpers::management_s_call(1, "ReleaseName", "org.example.Worker-42-1"),
                     1024,
                 )
                 .unwrap(),
@@ -1271,7 +1155,7 @@ mod tests {
             maximum_pending: 1,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
-            router: default_router(),
+            router: Helpers::default_router(),
             dynamic_policy: None,
             session_id: 0,
             logger: LogHandle::disabled("test"),
@@ -1282,7 +1166,11 @@ mod tests {
         let first_output = processor
             .process(
                 FrameDirection::ClientToBackend,
-                Frame::parse(message_call(10, "org.example.Service", "First"), 1024).unwrap(),
+                Frame::parse(
+                    Helpers::message_call(10, "org.example.Service", "First"),
+                    1024,
+                )
+                .unwrap(),
                 Vec::new(),
             )
             .await
@@ -1296,7 +1184,11 @@ mod tests {
         let rejected = processor
             .process(
                 FrameDirection::ClientToBackend,
-                Frame::parse(message_call(11, "org.example.Service", "Second"), 1024).unwrap(),
+                Frame::parse(
+                    Helpers::message_call(11, "org.example.Service", "Second"),
+                    1024,
+                )
+                .unwrap(),
                 Vec::new(),
             )
             .await
@@ -1330,7 +1222,11 @@ mod tests {
         let after_reply = processor
             .process(
                 FrameDirection::ClientToBackend,
-                Frame::parse(message_call(12, "org.example.Service", "AfterReply"), 1024).unwrap(),
+                Frame::parse(
+                    Helpers::message_call(12, "org.example.Service", "AfterReply"),
+                    1024,
+                )
+                .unwrap(),
                 Vec::new(),
             )
             .await
@@ -1355,7 +1251,7 @@ mod tests {
             maximum_pending: 1,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
-            router: default_router(),
+            router: Helpers::default_router(),
             dynamic_policy: None,
             session_id: 0,
             logger: LogHandle::disabled("test"),
@@ -1405,7 +1301,7 @@ mod tests {
         assert_eq!(rejected.header().reply_serial(), Some(21));
         assert_eq!(
             rejected.header().error_name(),
-            Some(FilterProcessor::limits_exceeded_error_name())
+            Some(BUS_ERROR_LIMITS_EXCEEDED)
         );
     }
 
@@ -1415,14 +1311,14 @@ mod tests {
         policy
             .add_access(
                 AccessLevel::Talk,
-                NamePattern::new(NamePatternKind::Exact, FilterProcessor::bus_name()).unwrap(),
+                NamePattern::new(NamePatternKind::Exact, BUS_NAME).unwrap(),
             )
             .unwrap();
         let router = Router::new(
             [String::from("backend"), String::from("other")],
             Some(String::from("backend")),
             vec![RouteRule::new(
-                NamePattern::new(NamePatternKind::Exact, FilterProcessor::bus_name()).unwrap(),
+                NamePattern::new(NamePatternKind::Exact, BUS_NAME).unwrap(),
                 "other",
             )],
             Vec::new(),
@@ -1472,7 +1368,7 @@ mod tests {
         policy
             .add_access(
                 AccessLevel::Talk,
-                NamePattern::new(NamePatternKind::Exact, FilterProcessor::bus_name()).unwrap(),
+                NamePattern::new(NamePatternKind::Exact, BUS_NAME).unwrap(),
             )
             .unwrap();
         let router = Router::new(
@@ -1538,7 +1434,7 @@ mod tests {
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
-            router: default_router(),
+            router: Helpers::default_router(),
             dynamic_policy: None,
             session_id: 0,
             logger: LogHandle::disabled("test"),
@@ -1549,7 +1445,11 @@ mod tests {
         let denied = processor
             .process(
                 FrameDirection::ClientToBackend,
-                Frame::parse(message_call(17, "org.example.Service", "Denied"), 1024).unwrap(),
+                Frame::parse(
+                    Helpers::message_call(17, "org.example.Service", "Denied"),
+                    1024,
+                )
+                .unwrap(),
                 Vec::new(),
             )
             .await
@@ -1561,7 +1461,11 @@ mod tests {
         let allowed = processor
             .process(
                 FrameDirection::ClientToBackend,
-                Frame::parse(message_call(18, "org.example.Service", "Allowed"), 1024).unwrap(),
+                Frame::parse(
+                    Helpers::message_call(18, "org.example.Service", "Allowed"),
+                    1024,
+                )
+                .unwrap(),
                 Vec::new(),
             )
             .await
@@ -1572,7 +1476,7 @@ mod tests {
 
     #[tokio::test]
     async fn forwards_opaque_body_bytes_without_decoding_them() {
-        let mut processor = processor_with_talk();
+        let mut processor = Helpers::processor_with_talk();
         let mut bytes = MessageBuilder::new(MessageKind::MethodCall, 23, ByteOrder::Little)
             .path("/org/example/Service")
             .interface("org.example.Service")
@@ -1604,8 +1508,12 @@ mod tests {
 
     #[tokio::test]
     async fn maps_method_call_and_reply_serials_across_the_proxy() {
-        let mut processor = processor_with_talk();
-        let call = Frame::parse(message_call(37, "org.example.Service", "Ping"), 1024).unwrap();
+        let mut processor = Helpers::processor_with_talk();
+        let call = Frame::parse(
+            Helpers::message_call(37, "org.example.Service", "Ping"),
+            1024,
+        )
+        .unwrap();
         let forwarded = processor
             .process(FrameDirection::ClientToBackend, call, Vec::new())
             .await
@@ -1631,9 +1539,13 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_wrong_reply_source_or_destination_without_consuming_the_call() {
-        let mut processor = processor_with_talk();
+        let mut processor = Helpers::processor_with_talk();
         processor.client_unique_name = Some(String::from(":1.10"));
-        let call = Frame::parse(message_call(38, "org.example.Service", "Ping"), 1024).unwrap();
+        let call = Frame::parse(
+            Helpers::message_call(38, "org.example.Service", "Ping"),
+            1024,
+        )
+        .unwrap();
         let forwarded = processor
             .process(FrameDirection::ClientToBackend, call, Vec::new())
             .await
@@ -1708,7 +1620,7 @@ mod tests {
 
     #[tokio::test]
     async fn backend_call_replies_are_bound_to_the_original_sender_and_client_identity() {
-        let mut processor = processor_with_talk();
+        let mut processor = Helpers::processor_with_talk();
         processor.client_unique_name = Some(String::from(":1.10"));
         processor
             .owner_tracker()
@@ -1800,10 +1712,10 @@ mod tests {
 
     #[tokio::test]
     async fn unique_talk_policy_allows_inbound_calls_and_signals_before_peer_recording() {
-        let callback = Frame::parse(backend_callback(50), 1024).unwrap();
-        let signal = Frame::parse(backend_unicast_signal(51), 1024).unwrap();
+        let callback = Frame::parse(Helpers::backend_callback(50), 1024).unwrap();
+        let signal = Frame::parse(Helpers::backend_unicast_signal(51), 1024).unwrap();
 
-        let mut default_processor = processor_with_policy(Policy::new());
+        let mut default_processor = Helpers::processor_with_policy(Policy::new());
         default_processor.client_unique_name = Some(String::from(":1.10"));
         let denied_call = default_processor
             .process(
@@ -1839,7 +1751,7 @@ mod tests {
         see_policy
             .add_access(AccessLevel::See, PolicyNameSelector::Unique)
             .unwrap();
-        let mut see_processor = processor_with_policy(see_policy);
+        let mut see_processor = Helpers::processor_with_policy(see_policy);
         see_processor.client_unique_name = Some(String::from(":1.10"));
         assert!(
             see_processor
@@ -1871,7 +1783,7 @@ mod tests {
         talk_policy
             .add_access(AccessLevel::Talk, PolicyNameSelector::Unique)
             .unwrap();
-        let mut call_processor = processor_with_policy(talk_policy.clone());
+        let mut call_processor = Helpers::processor_with_policy(talk_policy.clone());
         call_processor.client_unique_name = Some(String::from(":1.10"));
         assert!(!call_processor.session.knows_peer(":1.42"));
         let allowed_call = call_processor
@@ -1888,13 +1800,13 @@ mod tests {
         );
         assert!(call_processor.session.knows_peer(":1.42"));
 
-        let mut signal_processor = processor_with_policy(talk_policy);
+        let mut signal_processor = Helpers::processor_with_policy(talk_policy);
         signal_processor.client_unique_name = Some(String::from(":1.10"));
         assert!(!signal_processor.session.knows_peer(":1.42"));
         let allowed_signal = signal_processor
             .process(
                 FrameDirection::BackendToClientAt(0),
-                Frame::parse(backend_unicast_signal(52), 1024).unwrap(),
+                Frame::parse(Helpers::backend_unicast_signal(52), 1024).unwrap(),
                 Vec::new(),
             )
             .await
@@ -2093,7 +2005,7 @@ mod tests {
         policy
             .add_access(AccessLevel::Talk, PolicyNameSelector::Unique)
             .unwrap();
-        let mut processor = processor_with_policy(policy);
+        let mut processor = Helpers::processor_with_policy(policy);
         processor.client_unique_name = Some(String::from(":1.10"));
         processor.owners.begin_snapshot().unwrap();
         processor
@@ -2270,7 +2182,7 @@ mod tests {
             processor
                 .process(
                     FrameDirection::BackendToClientAt(0),
-                    Frame::parse(backend_callback(68), 1024).unwrap(),
+                    Frame::parse(Helpers::backend_callback(68), 1024).unwrap(),
                     Vec::new(),
                 )
                 .await
@@ -2282,7 +2194,7 @@ mod tests {
             processor
                 .process(
                     FrameDirection::BackendToClientAt(0),
-                    Frame::parse(backend_unicast_signal(69), 1024).unwrap(),
+                    Frame::parse(Helpers::backend_unicast_signal(69), 1024).unwrap(),
                     Vec::new(),
                 )
                 .await
@@ -2304,7 +2216,7 @@ mod tests {
             )
             .unwrap(),
         ));
-        let mut processor = processor_with_policy(policy.clone());
+        let mut processor = Helpers::processor_with_policy(policy.clone());
         let matching_rule =
             MatchRule::parse("type='signal',interface='org.example.Events',member='Changed'")
                 .unwrap();
@@ -2348,7 +2260,7 @@ mod tests {
                 .is_empty()
         );
 
-        let mut unsubscribed = processor_with_policy(policy);
+        let mut unsubscribed = Helpers::processor_with_policy(policy);
         assert!(
             unsubscribed
                 .process(
@@ -2389,7 +2301,7 @@ mod tests {
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
-            router: default_router(),
+            router: Helpers::default_router(),
             dynamic_policy: None,
             session_id: 0,
             logger: LogHandle::disabled("test"),
@@ -2536,7 +2448,7 @@ mod tests {
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
-            router: default_router(),
+            router: Helpers::default_router(),
             dynamic_policy: None,
             session_id: 0,
             logger: LogHandle::disabled("test"),
@@ -2584,7 +2496,7 @@ mod tests {
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
-            router: default_router(),
+            router: Helpers::default_router(),
             dynamic_policy: None,
             session_id: 0,
             logger: LogHandle::disabled("test"),
@@ -2671,7 +2583,11 @@ mod tests {
             owners: SharedOwnerTracker::new(32).unwrap(),
         })
         .unwrap();
-        let visible = Frame::parse(message_call(12, "org.example.Visible", "Ping"), 1024).unwrap();
+        let visible = Frame::parse(
+            Helpers::message_call(12, "org.example.Visible", "Ping"),
+            1024,
+        )
+        .unwrap();
         let forwarded = processor
             .process(FrameDirection::ClientToBackend, visible, Vec::new())
             .await
@@ -2682,7 +2598,11 @@ mod tests {
             Some("org.example.Service")
         );
 
-        let blocked = Frame::parse(message_call(13, "org.example.Blocked", "Ping"), 1024).unwrap();
+        let blocked = Frame::parse(
+            Helpers::message_call(13, "org.example.Blocked", "Ping"),
+            1024,
+        )
+        .unwrap();
         let denied = processor
             .process(FrameDirection::ClientToBackend, blocked, Vec::new())
             .await
@@ -2701,7 +2621,7 @@ mod tests {
                 (String::from(":1.10"), String::from(":1.10")),
             ])
             .unwrap();
-        let unique = Frame::parse(message_call(14, ":1.10", "Ping"), 1024).unwrap();
+        let unique = Frame::parse(Helpers::message_call(14, ":1.10", "Ping"), 1024).unwrap();
         let forwarded = processor
             .process(FrameDirection::ClientToBackend, unique, Vec::new())
             .await
@@ -2711,7 +2631,7 @@ mod tests {
             Frame::parse(bytes, 1024).unwrap().header().destination(),
             Some(":1.10")
         );
-        let unknown = Frame::parse(message_call(15, ":1.99", "Ping"), 1024).unwrap();
+        let unknown = Frame::parse(Helpers::message_call(15, ":1.99", "Ping"), 1024).unwrap();
         assert_eq!(
             processor
                 .process(FrameDirection::ClientToBackend, unknown, Vec::new())
@@ -2767,7 +2687,8 @@ mod tests {
             ])
             .unwrap();
 
-        let call = Frame::parse(message_call(61, "org.public.Second", "Ping"), 1024).unwrap();
+        let call =
+            Frame::parse(Helpers::message_call(61, "org.public.Second", "Ping"), 1024).unwrap();
         let forwarded = processor
             .process(FrameDirection::ClientToBackend, call, Vec::new())
             .await
@@ -2873,7 +2794,7 @@ mod tests {
         {
             let serial = u32::try_from(index + 31).unwrap();
             let request = Frame::parse(
-                management_su_call(serial, member, "org.example.Visible", flags),
+                Helpers::management_su_call(serial, member, "org.example.Visible", flags),
                 1024,
             )
             .unwrap();
@@ -2899,7 +2820,7 @@ mod tests {
         }
 
         let source_name_request = Frame::parse(
-            management_su_call(40, "StartServiceByName", "org.example.Service", 3),
+            Helpers::management_su_call(40, "StartServiceByName", "org.example.Service", 3),
             1024,
         )
         .unwrap();
@@ -2966,7 +2887,7 @@ mod tests {
             )])
             .unwrap();
         let add_match = Frame::parse(
-            add_match_call(
+            Helpers::add_match_call(
                 20,
                 "type='signal',sender='org.example.Visible',interface='org.example.Signal',member='Changed'",
             ),
@@ -3259,7 +3180,7 @@ mod tests {
             maximum_pending: 8,
             reply_timeout: Duration::from_secs(30),
             maximum_names: 32,
-            router: default_router(),
+            router: Helpers::default_router(),
             dynamic_policy: None,
             session_id: 0,
             logger: LogHandle::disabled("test"),
@@ -3324,9 +3245,9 @@ mod tests {
 
     #[tokio::test]
     async fn match_rule_arguments_filter_broadcast_signals() {
-        let mut processor = processor_with_talk();
+        let mut processor = Helpers::processor_with_talk();
         let rule = "type='signal',interface='org.example.Signal',arg0='allowed'";
-        let add_match = Frame::parse(add_match_call(9, rule), 1024).unwrap();
+        let add_match = Frame::parse(Helpers::add_match_call(9, rule), 1024).unwrap();
         let forwarded = processor
             .process(FrameDirection::ClientToBackend, add_match, Vec::new())
             .await
@@ -3382,7 +3303,7 @@ mod tests {
                 .is_empty()
         );
 
-        let add_match = Frame::parse(add_match_call(10, rule), 1024).unwrap();
+        let add_match = Frame::parse(Helpers::add_match_call(10, rule), 1024).unwrap();
         let forwarded = processor
             .process(FrameDirection::ClientToBackend, add_match, Vec::new())
             .await
@@ -3437,7 +3358,7 @@ mod tests {
                 .is_empty()
         );
 
-        let remove_match = Frame::parse(remove_match_call(11, rule), 1024).unwrap();
+        let remove_match = Frame::parse(Helpers::remove_match_call(11, rule), 1024).unwrap();
         let forwarded = processor
             .process(FrameDirection::ClientToBackend, remove_match, Vec::new())
             .await

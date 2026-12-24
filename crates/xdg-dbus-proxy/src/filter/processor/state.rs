@@ -6,6 +6,9 @@ use proxy_policy::{
     MessageRule, Policy, RouteError, RouteTarget, Router, SessionPolicyState, SharedOwnerTracker,
 };
 use proxy_runtime::DynamicPolicyConfig;
+use proxy_transport::FrameDirection;
+
+pub(super) struct FrameLogDirection;
 
 #[derive(Clone)]
 pub(super) enum MatchChange {
@@ -20,6 +23,17 @@ impl MatchChange {
             Self::Remove(rule) => {
                 session.remove_subscription(&rule);
                 true
+            }
+        }
+    }
+}
+
+impl FrameLogDirection {
+    pub(super) fn label(direction: FrameDirection) -> &'static str {
+        match direction {
+            FrameDirection::ClientToBackend => "client_to_backend",
+            FrameDirection::BackendToClient | FrameDirection::BackendToClientAt(_) => {
+                "backend_to_client"
             }
         }
     }

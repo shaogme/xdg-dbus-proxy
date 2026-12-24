@@ -54,7 +54,10 @@ repeated where noted.
 | Option | Description |
 | --- | --- |
 | `--filter` | Enable policy filtering. Positional mode has one backend for this proxy and starts with an empty policy; add access or message rules to grant service access. |
-| `--log` | Enable debug-level text logs for lifecycle, connection, authentication, routing, and policy events. Message-header logging is disabled. |
+| `--log-level=LEVEL` | Select `error`, `warn`, `info`, `debug`, or `trace` for this proxy. Defaults to `info` when logging is configured. |
+| `--log-format=FORMAT` | Select `json` or `text`. Defaults to `json` when logging is configured. |
+| `--log-category=CATEGORY` | Enable one category. Repeatable; at least one category is required when any `--log-*` option is used. |
+| `--log-message-header=FIELD` | Allow one message header field (`path`, `interface`, `member`, `sender`, or `destination`) in trace message records. Repeatable. |
 | `--see=NAME` | Grant `SEE` access to a well-known name pattern or `:*` for unique names. Repeatable. |
 | `--talk=NAME` | Grant `TALK` access to a well-known name pattern or `:*` for unique names. Repeatable. |
 | `--start-service=NAME` | Allow `StartServiceByName` for one exact well-known name. Repeatable; does not allow ordinary calls or signals. |
@@ -407,23 +410,68 @@ byte through that limit. Dynamic policy is available only in filter mode.
 
 ### Structured logging
 
-`log` requires all three fields:
+`log` requires `level`, `format`, and one or more `categories`. `message_headers`
+is optional and defaults to an empty list:
 
 ```json
 "log": {
   "level": "info",
   "format": "json",
-  "events": ["lifecycle", "connection", "authentication", "routing", "policy"]
+  "categories": ["connection", "authentication", "backend", "routing", "policy"],
+  "message_headers": ["interface", "member"]
 }
 ```
 
 Levels are `error`, `warn`, `info`, `debug`, and `trace`. Formats are `text`
-and `json`. Events are `lifecycle`, `connection`, `authentication`,
-`routing`, `policy`, and `message`. Duplicate or unknown events are rejected.
-Records are written to stderr. Message records are emitted only when `message`
-is selected and the level is `trace`; they can include D-Bus header metadata.
-Message bodies, credentials, descriptor contents, backend addresses, peer IDs,
-and raw operating-system error text are not logged.
+and `json`. Categories are `lifecycle`, `connection`, `authentication`,
+`backend`, `routing`, `policy`, `dynamic_policy`, `protocol`, `resource`,
+`message`, and `logging`. Categories and message header fields cannot repeat.
+Unknown names and empty category lists are rejected.
+
+The current event names are stable identifiers:
+
+| Category | Events |
+| --- | --- |
+| `lifecycle` | `listener_ready`, `listener_shutdown`, `listener_stopped`, `listener_failed`, `runtime_failed` |
+| `connection` | `session_accepted`, `session_rejected`, `session_closed` |
+| `authentication` | `authentication_succeeded`, `authentication_failed` |
+| `backend` | `backend_connected`, `backend_connect_failed` |
+| `routing` | `route_selected`, `route_denied` |
+| `policy` | `policy_decision` |
+| `dynamic_policy` | `request_completed`, `request_timeout` |
+| `protocol` | `protocol_error` |
+| `resource` | `resource_limit_reached` |
+| `message` | `frame_forwarded` |
+| `logging` | `queue_records_dropped`, `writer_failed`, `shutdown_timeout` |
+
+CLI options use the same names and apply to the preceding `ADDRESS PATH` pair.
+For example, `--log-level=trace --log-format=json
+--log-category=message --log-message-header=interface` enables interface
+logging.
+
+Message records are emitted only when `message` is selected and the level is
+`trace`. They always contain direction, frame size, message type, and serial
+when a parsed frame is available. `path`, `interface`, `member`, `sender`, and
+`destination` appear only when explicitly selected in `message_headers` or
+`--log-message-header`. Message bodies, authentication data, descriptor
+contents, backend addresses, peer credentials, and raw operating-system error
+text are never logged.
+
+JSON output is JSONL. Each record has `schema_version` (currently `1`),
+`timestamp_unix_ms`, `level`, `category`, `event`, `process_id`, and `proxy`.
+Applicable event fields include `session_id`, logical `backend`, `direction`,
+stable `reason`, `duration_ms`, and counters. Error records use `operation`,
+stable `error_kind`, optional integer `os_error_code`, and `retryable`. Records
+are bounded and remain valid JSON when `truncated` is set.
+`session_closed` reports `duration_ms`, `frames_client_to_backend`,
+`bytes_client_to_backend`, `frames_backend_to_client`, and
+`bytes_backend_to_client`; these totals count frames the proxy forwarded.
+
+The shared bounded writer does not block forwarding. Queue drops are reported
+by proxy and category when the writer drains. Writer failures and shutdown
+timeouts are reported on stderr when possible; shutdown also returns the
+unwritten or pending record counts to the runtime. Session close records
+include duration and the frame and byte totals forwarded in each direction.
 
 ### Complete multi-backend example
 

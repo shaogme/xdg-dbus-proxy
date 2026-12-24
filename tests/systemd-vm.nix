@@ -36,7 +36,7 @@ let
           log = {
             level = "debug";
             format = "text";
-            events = [ "lifecycle" "connection" "authentication" "routing" "policy" ];
+            categories = [ "lifecycle" "connection" "authentication" "backend" "routing" "policy" "protocol" "resource" ];
           };
           policy = {
             see = [

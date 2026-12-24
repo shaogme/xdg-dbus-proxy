@@ -3,12 +3,7 @@ mod orchestrator;
 mod serve;
 mod session;
 
-use std::{
-    collections::HashMap,
-    io::{ErrorKind, Result},
-    path::PathBuf,
-    time::Duration,
-};
+use std::{collections::HashMap, io::Result, path::PathBuf, time::Duration};
 
 use crate::{
     filter::OwnerMonitor,
@@ -197,31 +192,6 @@ impl Runtime {
 
     pub(super) fn parse_backend_addresses(address: &str) -> Result<Vec<PathBuf>> {
         AddressParser::parse_backend_addresses(address)
-    }
-
-    pub(super) fn stable_error_kind(kind: ErrorKind) -> &'static str {
-        match kind {
-            ErrorKind::NotFound => "not_found",
-            ErrorKind::PermissionDenied => "permission_denied",
-            ErrorKind::ConnectionRefused => "connection_refused",
-            ErrorKind::ConnectionReset => "connection_reset",
-            ErrorKind::ConnectionAborted => "connection_aborted",
-            ErrorKind::NotConnected => "not_connected",
-            ErrorKind::AddrInUse => "address_in_use",
-            ErrorKind::AddrNotAvailable => "address_not_available",
-            ErrorKind::BrokenPipe => "broken_pipe",
-            ErrorKind::AlreadyExists => "already_exists",
-            ErrorKind::WouldBlock => "would_block",
-            ErrorKind::InvalidInput => "invalid_input",
-            ErrorKind::InvalidData => "invalid_data",
-            ErrorKind::TimedOut => "timed_out",
-            ErrorKind::WriteZero => "write_zero",
-            ErrorKind::Interrupted => "interrupted",
-            ErrorKind::UnexpectedEof => "unexpected_eof",
-            ErrorKind::Unsupported => "unsupported",
-            ErrorKind::OutOfMemory => "out_of_memory",
-            _ => "other",
-        }
     }
 }
 

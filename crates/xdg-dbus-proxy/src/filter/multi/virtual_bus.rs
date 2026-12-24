@@ -7,7 +7,7 @@ use std::{
 use crate::{
     filter::{
         processor::{BUS_ERROR_NAME_NOT_FOUND, FilterProcessor},
-        shared::FrameTools,
+        shared::{BUS_NAME, FrameTools},
     },
     logging::{LogDecision, PolicyLogReason},
 };
@@ -361,7 +361,7 @@ impl VirtualBusState {
             parts.request.byte_order(),
         )
         .reply_serial(parts.request.serial())
-        .sender(FilterProcessor::bus_name())
+        .sender(BUS_NAME)
         .signature(&parts.signature)
         .body(parts.body);
         if let Some(destination) = parts.request.sender() {
@@ -386,7 +386,7 @@ impl VirtualBusState {
             MessageBuilder::new(MessageKind::Error, current.serial(), request.byte_order())
                 .error_name(BUS_ERROR_NAME_NOT_FOUND)
                 .reply_serial(request.serial())
-                .sender(FilterProcessor::bus_name())
+                .sender(BUS_NAME)
                 .signature("s")
                 .body(body);
         if let Some(destination) = request.sender() {
@@ -603,11 +603,11 @@ impl VirtualBusState {
         if header.kind() != MessageKind::MethodCall
             || header
                 .destination()
-                .is_some_and(|destination| destination != FilterProcessor::bus_name())
+                .is_some_and(|destination| destination != BUS_NAME)
             || header.path() != Some("/org/freedesktop/DBus")
             || header
                 .interface()
-                .is_some_and(|interface| interface != FilterProcessor::bus_name())
+                .is_some_and(|interface| interface != BUS_NAME)
         {
             return None;
         }
@@ -639,8 +639,8 @@ impl VirtualBusState {
     pub(super) fn decode_owner_change(frame: &Frame) -> Result<Option<NameOwnerChange>> {
         let header = frame.header();
         if header.kind() != MessageKind::Signal
-            || header.sender() != Some(FilterProcessor::bus_name())
-            || header.interface() != Some(FilterProcessor::bus_name())
+            || header.sender() != Some(BUS_NAME)
+            || header.interface() != Some(BUS_NAME)
             || header.member() != Some("NameOwnerChanged")
             || header.signature() != "sss"
         {

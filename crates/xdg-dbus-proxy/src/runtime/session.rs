@@ -11,15 +11,15 @@ use std::{
 
 use crate::{
     filter::{FilterProcessor, FilterProcessorOptions, MultiFilterProcessor},
-    logging::{AuthSide, AuthenticationLogData, FrameLogData, LogHandle},
-    runtime::{Runtime, RuntimeLimitValues},
+    logging::{AuthSide, AuthenticationLogData, FrameLogData, LogError, LogHandle},
+    runtime::RuntimeLimitValues,
 };
 use dbus_wire::Frame;
 use proxy_policy::{Policy, Router, SharedOwnerTracker};
 use proxy_runtime::DynamicPolicyConfig;
 use proxy_transport::{
     AuthIdentity, AuthenticatedPump, FilteredPump, FrameDestination, FrameDirection,
-    FrameProcessor, OpaquePump, OutboundFrame, PeerCredentials, PeerPidFd, PumpLimits,
+    FrameProcessor, OutboundFrame, PeerCredentials, PeerPidFd, PumpLimits,
 };
 use tokio::{net::UnixStream, time::timeout};
 
@@ -79,21 +79,19 @@ impl SessionRunner {
                         session_id,
                         backend_name,
                         Self::elapsed_ms(started),
-                        Runtime::stable_error_kind(error.kind()),
+                        &error,
                     );
                     last_error = Some(error);
                 }
                 Err(_) => {
+                    let error = Error::new(ErrorKind::TimedOut, "backend connection timed out");
                     logger.backend_connect_failed(
                         session_id,
                         backend_name,
                         Self::elapsed_ms(started),
-                        "timed_out",
+                        &error,
                     );
-                    last_error = Some(Error::new(
-                        ErrorKind::TimedOut,
-                        "backend connection timed out",
-                    ));
+                    last_error = Some(error);
                 }
             }
         }
@@ -132,8 +130,7 @@ impl SessionRunner {
                     side: AuthSide::Exchange,
                     succeeded: true,
                     reason: "authentication_exchange",
-                    error_kind: None,
-                    identity: config.identity,
+                    error: None,
                 });
                 authenticated
             }
@@ -143,25 +140,20 @@ impl SessionRunner {
                     side: AuthSide::Exchange,
                     succeeded: false,
                     reason: "authentication_exchange",
-                    error_kind: Some(Runtime::stable_error_kind(error.kind())),
-                    identity: config.identity,
+                    error: Some(LogError::from_io("authentication_exchange", &error)),
                 });
                 return Err(error);
             }
         };
         let parts = authenticated.into_parts();
         if !config.filter {
-            return if logger.message_enabled() {
-                FilteredPump::run(
-                    parts.client,
-                    parts.backend,
-                    parts.limits,
-                    OpaqueLoggingProcessor { logger, session_id },
-                )
-                .await
-            } else {
-                OpaquePump::run(parts.client, parts.backend, parts.limits).await
-            };
+            return FilteredPump::run(
+                parts.client,
+                parts.backend,
+                parts.limits,
+                OpaqueLoggingProcessor { logger, session_id },
+            )
+            .await;
         }
         let mut backend_names = config
             .router
@@ -200,21 +192,19 @@ impl SessionRunner {
                             session_id,
                             name,
                             Self::elapsed_ms(started),
-                            Runtime::stable_error_kind(error.kind()),
+                            &error,
                         );
                         last_error = Some(error);
                     }
                     Err(_) => {
+                        let error = Error::new(ErrorKind::TimedOut, "backend connection timed out");
                         logger.backend_connect_failed(
                             session_id,
                             name,
                             Self::elapsed_ms(started),
-                            "timed_out",
+                            &error,
                         );
-                        last_error = Some(Error::new(
-                            ErrorKind::TimedOut,
-                            "backend connection timed out",
-                        ));
+                        last_error = Some(error);
                     }
                 }
             }
@@ -240,8 +230,7 @@ impl SessionRunner {
                         side: AuthSide::Backend,
                         succeeded: true,
                         reason: "backend_authentication",
-                        error_kind: None,
-                        identity: config.identity,
+                        error: None,
                     });
                     authenticated
                 }
@@ -251,8 +240,7 @@ impl SessionRunner {
                         side: AuthSide::Backend,
                         succeeded: false,
                         reason: "backend_authentication",
-                        error_kind: Some(Runtime::stable_error_kind(error.kind())),
-                        identity: config.identity,
+                        error: Some(LogError::from_io("backend_authentication", &error)),
                     });
                     return Err(error);
                 }
@@ -417,7 +405,7 @@ impl FrameProcessor for OpaqueLoggingProcessor {
                 direction: direction_label,
                 frame_bytes: frame.bytes().len(),
                 backend: None,
-                header: None,
+                header: Some(frame.header()),
             });
             Ok(vec![OutboundFrame::new(
                 destination,

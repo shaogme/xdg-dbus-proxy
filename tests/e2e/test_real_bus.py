@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import select
 import sys
@@ -800,8 +801,9 @@ class RealBusTests(E2ECase):
         marker = "private-entry-canary"
         logger = {
             "level": "trace",
-            "format": "text",
-            "events": ["lifecycle", "connection", "authentication", "routing", "policy", "message"],
+            "format": "json",
+            "categories": ["message"],
+            "message_headers": ["interface"],
         }
         proxy, process = self.start_proxy(
             [{"name": "backend", "address": backend}],
@@ -823,7 +825,22 @@ class RealBusTests(E2ECase):
                 denied = await call(bus, BACKEND, "ReadEntry", "s", [marker])
                 self.assertEqual(denied.message_type, MessageType.ERROR)
                 self.assertTrue(denied.error_name)
-                self.assertNotIn(marker, self.process_log(process))
+                deadline = time.monotonic() + 2
+                output = self.process_log(process)
+                while '"event":"frame_forwarded"' not in output and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    output = self.process_log(process)
+                records = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+                frame_records = [record for record in records if record.get("event") == "frame_forwarded"]
+                self.assertTrue(frame_records, output)
+                self.assertTrue(all(record["schema_version"] == 1 for record in records))
+                self.assertTrue(all(record["category"] == "message" for record in records))
+                self.assertTrue(
+                    any(record.get("interface") == SERVICE_INTERFACE for record in frame_records)
+                )
+                self.assertTrue(all("path" not in record for record in frame_records))
+                self.assertTrue(all("destination" not in record for record in frame_records))
+                self.assertNotIn(marker, output)
             finally:
                 bus.disconnect()
 
@@ -1411,13 +1428,18 @@ class RealBusTests(E2ECase):
         logging = {
             "level": "trace",
             "format": "text",
-            "events": [
+            "categories": [
                 "lifecycle",
                 "connection",
                 "authentication",
+                "backend",
                 "routing",
                 "policy",
+                "dynamic_policy",
+                "protocol",
+                "resource",
                 "message",
+                "logging",
             ],
         }
         first, _first_process = self.start_proxy(

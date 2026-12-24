@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    io::{Error, ErrorKind, Result},
+    io::{Error, ErrorKind, Result, Write, stderr},
     path::PathBuf,
     sync::Arc,
 };
@@ -52,11 +52,17 @@ impl RuntimeOrchestrator {
         let result = Self::run_inner(plan, loggers.clone()).await;
         if let Err(error) = &result {
             for proxy_logger in &loggers {
-                proxy_logger.runtime_failed(error.kind());
+                proxy_logger.runtime_failed(error);
             }
         }
         drop(loggers);
-        logger.shutdown();
+        let shutdown = logger.shutdown();
+        if shutdown.report_write_failed {
+            let _ = writeln!(
+                stderr().lock(),
+                "xdg-dbus-proxy: logger shutdown state could not be written to stderr"
+            );
+        }
         result
     }
 

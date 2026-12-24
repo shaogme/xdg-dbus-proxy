@@ -174,10 +174,30 @@ impl Config {
             .map_err(|error| format!("invalid JSON configuration: {error}"))?;
         let value = strict.into_value();
         reject_removed_sloppy_names(&value)?;
+        reject_removed_logging_events(&value)?;
         let config = from_value::<ConfigFile>(value)
             .map_err(|error| format!("invalid configuration shape: {error}"))?;
         validate_config(config)
     }
+}
+
+fn reject_removed_logging_events(value: &Value) -> Result<(), String> {
+    let Some(proxies) = value.get("proxies").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    if proxies.iter().any(|proxy| {
+        proxy
+            .as_object()
+            .and_then(|fields| fields.get("log"))
+            .and_then(Value::as_object)
+            .is_some_and(|fields| fields.contains_key("events"))
+    }) {
+        return Err(
+            "log.events was removed; rename it to log.categories (configuration version remains 1)"
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 fn reject_removed_sloppy_names(value: &Value) -> Result<(), String> {
@@ -692,7 +712,7 @@ mod tests {
     use libc::{F_DUPFD_CLOEXEC, fcntl};
 
     use super::Config;
-    use crate::logging::{LogCategory, LogFormat, LogLevel};
+    use crate::logging::{LogCategory, LogFormat, LogLevel, MessageHeader};
 
     const OPAQUE_CONFIG: &str = r#"{
         "version": 1,
@@ -871,13 +891,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_logging_levels_formats_and_categories() {
+    fn parses_logging_levels_formats_categories_and_header_allowlists() {
         for level in ["error", "warn", "info", "debug", "trace"] {
             for format in ["text", "json"] {
                 let config = OPAQUE_CONFIG.replace(
                     "\"mode\": \"opaque\",",
                     &format!(
-                        "\"mode\": \"opaque\", \"log\": {{\"level\": \"{level}\", \"format\": \"{format}\", \"events\": [\"lifecycle\", \"connection\", \"authentication\", \"routing\", \"policy\", \"message\"]}},"
+                        "\"mode\": \"opaque\", \"log\": {{\"level\": \"{level}\", \"format\": \"{format}\", \"categories\": [\"lifecycle\", \"connection\", \"authentication\", \"backend\", \"routing\", \"policy\", \"dynamic_policy\", \"protocol\", \"resource\", \"message\", \"logging\"]}},"
                     ),
                 );
                 let plan = Config::parse(config.as_bytes()).unwrap();
@@ -888,22 +908,29 @@ mod tests {
                     LogCategory::Lifecycle,
                     LogCategory::Connection,
                     LogCategory::Authentication,
+                    LogCategory::Backend,
                     LogCategory::Routing,
                     LogCategory::Policy,
+                    LogCategory::DynamicPolicy,
+                    LogCategory::Protocol,
+                    LogCategory::Resource,
                     LogCategory::Message,
+                    LogCategory::Logging,
                 ] {
                     assert!(logging.includes(category));
                 }
             }
         }
-        let empty_events = OPAQUE_CONFIG.replace(
+        let with_headers = OPAQUE_CONFIG.replace(
             "\"mode\": \"opaque\",",
-            "\"mode\": \"opaque\", \"log\": {\"level\": \"info\", \"format\": \"text\", \"events\": []},",
+            "\"mode\": \"opaque\", \"log\": {\"level\": \"trace\", \"format\": \"json\", \"categories\": [\"message\"], \"message_headers\": [\"interface\", \"member\"]},",
         );
-        assert!(
-            !Config::parse(empty_events.as_bytes()).unwrap().proxies[0]
-                .logging
-                .has_events()
+        let plan = Config::parse(with_headers.as_bytes()).unwrap();
+        assert!(plan.proxies[0].logging.includes(LogCategory::Message));
+        assert!(!plan.proxies[0].logging.includes(LogCategory::Policy));
+        assert_eq!(
+            plan.proxies[0].logging.message_headers(),
+            vec![MessageHeader::Interface, MessageHeader::Member]
         );
     }
 
@@ -925,7 +952,7 @@ mod tests {
         assert!(
             Config::parse(
                 config_with_log(
-                    "{\"level\":\"info\",\"format\":\"text\",\"events\":[],\"extra\":true}"
+                    "{\"level\":\"info\",\"format\":\"text\",\"categories\":[\"connection\"],\"extra\":true}"
                 )
                 .as_bytes()
             )
@@ -933,33 +960,51 @@ mod tests {
         );
         assert!(
             parse_error(&config_with_log(
-                "{\"level\":\"quiet\",\"format\":\"text\",\"events\":[]}"
+                "{\"level\":\"quiet\",\"format\":\"text\",\"categories\":[\"connection\"]}"
             ))
             .contains("proxy session log.level")
         );
         assert!(
             parse_error(&config_with_log(
-                "{\"level\":\"info\",\"format\":\"yaml\",\"events\":[]}"
+                "{\"level\":\"info\",\"format\":\"yaml\",\"categories\":[\"connection\"]}"
             ))
             .contains("proxy session log.format")
         );
         assert!(
             parse_error(&config_with_log(
-                "{\"level\":\"info\",\"format\":\"text\",\"events\":[\"\"]}"
+                "{\"level\":\"info\",\"format\":\"text\",\"categories\":[\"\"]}"
             ))
             .contains("empty category")
         );
         assert!(
             parse_error(&config_with_log(
-                "{\"level\":\"info\",\"format\":\"text\",\"events\":[\"unknown\"]}"
+                "{\"level\":\"info\",\"format\":\"text\",\"categories\":[\"unknown\"]}"
             ))
             .contains("unknown category")
         );
         assert!(
             parse_error(&config_with_log(
-                "{\"level\":\"info\",\"format\":\"text\",\"events\":[\"message\",\"message\"]}"
+                "{\"level\":\"info\",\"format\":\"text\",\"categories\":[\"message\",\"message\"]}"
             ))
-            .contains("proxy session log.events contains duplicate category message")
+            .contains("proxy session log.categories contains duplicate category message")
+        );
+        assert!(
+            parse_error(&config_with_log(
+                "{\"level\":\"info\",\"format\":\"text\",\"categories\":[]}"
+            ))
+            .contains("log.categories must contain at least one category")
+        );
+        assert!(
+            parse_error(&config_with_log(
+                "{\"level\":\"info\",\"format\":\"text\",\"categories\":[\"message\"],\"message_headers\":[\"unknown\"]}"
+            ))
+            .contains("log.message_headers contains unknown field unknown")
+        );
+        assert!(
+            parse_error(&config_with_log(
+                "{\"level\":\"info\",\"format\":\"text\",\"events\":[\"message\"]}"
+            ))
+            .contains("log.events was removed")
         );
     }
 

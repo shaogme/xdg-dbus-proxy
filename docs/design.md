@@ -372,14 +372,33 @@ or owner-monitor failures stop the process and produce a nonzero exit status.
 
 ## Logging
 
-Each proxy can configure a log level, text or JSON format, and event
-categories: lifecycle, connection, authentication, routing, policy, and
-message. Records are written to stderr through a bounded asynchronous logging
-queue. If message logging is enabled, it can include selected D-Bus header
-metadata and frame size. Bodies, credentials, descriptor contents, backend
-addresses, peer IDs, and raw operating-system error text are not logged.
-Unconfigured logging is disabled; the CLI `--log` profile enables debug-level
-lifecycle, connection, authentication, routing, and policy events.
+Each proxy can configure a level, `json` or `text` format, categories, and an
+optional message-header allowlist. Categories are `lifecycle`, `connection`,
+`authentication`, `backend`, `routing`, `policy`, `dynamic_policy`, `protocol`,
+`resource`, `message`, and `logging`. `message` events are always trace-level;
+they contain direction, frame size, message kind, and serial. D-Bus path,
+interface, member, sender, and destination are emitted only when explicitly
+selected. Bodies, authentication data, descriptor contents, backend addresses,
+and peer credentials never enter the records.
+
+JSONL records use a separate `schema_version` starting at 1 and always include
+timestamp, level, category, event, process ID, and proxy. Applicable events add
+session ID, logical backend, direction, reason, duration, counters, or stable
+error fields. Strings and records are bounded; truncation retains valid JSON
+and sets `truncated=true`.
+
+All proxies share one fixed-capacity, nonblocking writer queue to stderr.
+Dropped records are counted per proxy and category and summarized after drain.
+Writer failure stops later writes and is exposed in the shutdown report.
+Shutdown waits for a bounded interval; a timeout reports the pending record
+count. Neither logging failure nor queue pressure changes D-Bus forwarding.
+Session close events include session duration and the frames and bytes the
+proxy forwarded in each direction.
+
+Unconfigured logging is disabled. In positional mode, repeated
+`--log-level`, `--log-format`, and `--log-category` options use the same names
+as JSON configuration; at least one category is required. Message headers are
+empty by default.
 
 ## Source map and verification surfaces
 

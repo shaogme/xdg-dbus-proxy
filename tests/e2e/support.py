@@ -202,7 +202,7 @@ class E2ECase(unittest.TestCase):
             {
                 "level": "debug",
                 "format": "text",
-                "events": ["lifecycle", "connection", "authentication", "routing", "policy"],
+                "categories": ["lifecycle", "connection", "authentication", "backend", "routing", "policy", "dynamic_policy", "protocol", "resource", "message", "logging"],
             },
         )
         config_path = self.write_config(backends, proxy, limits)
@@ -214,6 +214,8 @@ class E2ECase(unittest.TestCase):
         )
         listener = proxy["listener"]["path"]
         self.wait_for_socket(listener, process, proxy["name"])
+        if "lifecycle" not in proxy["log"]["categories"]:
+            return address_for(listener), process
         deadline = time.monotonic() + TIMEOUT_SECONDS
         while time.monotonic() < deadline:
             if process.poll() is not None:
@@ -221,7 +223,11 @@ class E2ECase(unittest.TestCase):
                     f"{proxy['name']} exited with {process.returncode}:\n"
                     f"{self.process_log(process)}"
                 )
-            if "event=listener_ready" in self.process_log(process):
+            process_output = self.process_log(process)
+            if (
+                "event=listener_ready" in process_output
+                or '"event":"listener_ready"' in process_output
+            ):
                 return address_for(listener), process
             time.sleep(0.02)
         self.fail(

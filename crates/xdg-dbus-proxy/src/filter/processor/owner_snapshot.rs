@@ -5,10 +5,9 @@ use std::{
     time::Instant,
 };
 
+use crate::filter::shared::BUS_NAME;
 use dbus_wire::{BodyError, BodyValue, ByteOrder, Header, MessageBuilder, MessageKind};
 use proxy_policy::SharedOwnerTracker;
-
-use crate::filter::processor::FilterProcessor;
 
 #[cfg(test)]
 use dbus_wire::{Frame, MAX_MESSAGE_BYTES};
@@ -105,7 +104,7 @@ impl OwnerSnapshot {
                 ));
             };
             if !Header::is_valid_unique_name(&owner) {
-                if name == FilterProcessor::bus_name() && owner == FilterProcessor::bus_name() {
+                if name == BUS_NAME && owner == BUS_NAME {
                     return Ok(());
                 }
                 return Err(Error::new(
@@ -148,9 +147,9 @@ impl OwnerSnapshot {
             .map_err(|_| Error::new(ErrorKind::InvalidData, "cannot encode owner match rule"))?;
         MessageBuilder::new(MessageKind::MethodCall, serial, order)
             .path("/org/freedesktop/DBus")
-            .interface(FilterProcessor::bus_name())
+            .interface(BUS_NAME)
             .member("AddMatch")
-            .destination(FilterProcessor::bus_name())
+            .destination(BUS_NAME)
             .signature("s")
             .body(body)
             .build()
@@ -160,9 +159,9 @@ impl OwnerSnapshot {
     pub(super) fn owner_list_call(serial: u32, order: ByteOrder) -> Result<Vec<u8>> {
         MessageBuilder::new(MessageKind::MethodCall, serial, order)
             .path("/org/freedesktop/DBus")
-            .interface(FilterProcessor::bus_name())
+            .interface(BUS_NAME)
             .member("ListNames")
-            .destination(FilterProcessor::bus_name())
+            .destination(BUS_NAME)
             .build()
             .map_err(|_| Error::new(ErrorKind::InvalidData, "cannot build owner list call"))
     }
@@ -172,9 +171,9 @@ impl OwnerSnapshot {
             .map_err(|_| Error::new(ErrorKind::InvalidData, "cannot encode owner query"))?;
         MessageBuilder::new(MessageKind::MethodCall, serial, order)
             .path("/org/freedesktop/DBus")
-            .interface(FilterProcessor::bus_name())
+            .interface(BUS_NAME)
             .member("GetNameOwner")
-            .destination(FilterProcessor::bus_name())
+            .destination(BUS_NAME)
             .signature("s")
             .body(body)
             .build()
@@ -185,8 +184,7 @@ impl OwnerSnapshot {
 #[cfg(test)]
 #[test]
 fn owner_snapshot_accepts_bus_name_as_its_reserved_owner() {
-    let body =
-        MessageBuilder::encode_string(FilterProcessor::bus_name(), ByteOrder::Little).unwrap();
+    let body = MessageBuilder::encode_string(BUS_NAME, ByteOrder::Little).unwrap();
     let bytes = MessageBuilder::new(MessageKind::MethodReturn, 1, ByteOrder::Little)
         .reply_serial(1)
         .signature("s")
@@ -198,7 +196,7 @@ fn owner_snapshot_accepts_bus_name_as_its_reserved_owner() {
     let mut snapshot = OwnerSnapshot::default();
 
     snapshot
-        .record_owner_reply(FilterProcessor::bus_name().to_owned(), frame.header(), body)
+        .record_owner_reply(BUS_NAME.to_owned(), frame.header(), body)
         .unwrap();
 
     assert!(snapshot.names.is_empty());

@@ -12,7 +12,7 @@
       "log": {
         "level": "info",
         "format": "json",
-        "events": ["lifecycle", "connection", "authentication", "routing", "policy"]
+        "categories": ["lifecycle", "connection", "authentication", "backend", "routing", "policy", "protocol", "resource"]
       },
       "policy": {
         "start_services": ["org.freedesktop.portal.Desktop"],

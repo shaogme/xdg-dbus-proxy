@@ -24,7 +24,7 @@ use fanout::{
 use crate::{
     filter::{
         processor::{BUS_ERROR_NAME_NOT_FOUND, FilterProcessor},
-        shared::FrameTools,
+        shared::{BUS_NAME, FrameTools},
     },
     logging::{LogDecision, PolicyLogReason},
 };
@@ -464,7 +464,7 @@ impl MultiFilterProcessor {
         let mut reply =
             MessageBuilder::new(MessageKind::MethodReturn, serial, request.byte_order())
                 .reply_serial(request.serial())
-                .sender(FilterProcessor::bus_name())
+                .sender(BUS_NAME)
                 .signature("s")
                 .body(body);
         if let Some(destination) = request.sender() {
@@ -745,6 +745,7 @@ impl FrameProcessor for MultiFilterProcessor {
         descriptors: Vec<OwnedFd>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<OutboundFrame>>> + Send + 'a>> {
         Box::pin(async move {
+            let frame_header = frame.header().clone();
             let mut outputs = self.expire_pending_state(Instant::now())?;
             outputs.extend(self.finish_hello_if_ready().await?);
             let processed = match direction {
@@ -760,6 +761,42 @@ impl FrameProcessor for MultiFilterProcessor {
                     "backend index is required in a multi-backend session",
                 )),
             }?;
+            for outbound in &processed {
+                let (direction_label, backend) = match direction {
+                    FrameDirection::ClientToBackend => {
+                        let backend = match outbound.destination() {
+                            FrameDestination::Backend => Some(self.default_backend.as_str()),
+                            FrameDestination::BackendAt(index) => {
+                                self.backend_names.get(index).map(String::as_str)
+                            }
+                            FrameDestination::Client => None,
+                        };
+                        ("client_to_backend", backend)
+                    }
+                    FrameDirection::BackendToClientAt(index)
+                        if outbound.destination() == FrameDestination::Client =>
+                    {
+                        (
+                            "backend_to_client",
+                            self.backend_names.get(index).map(String::as_str),
+                        )
+                    }
+                    FrameDirection::BackendToClientAt(_) | FrameDirection::BackendToClient => {
+                        ("backend_to_client", None)
+                    }
+                };
+                if let Some(processor) = self.processors.first()
+                    && (direction == FrameDirection::ClientToBackend && backend.is_some()
+                        || outbound.destination() == FrameDestination::Client)
+                {
+                    processor.log_forwarded_frame(
+                        direction_label,
+                        outbound.bytes().len(),
+                        &frame_header,
+                        backend,
+                    );
+                }
+            }
             outputs.extend(processed);
             Ok(outputs)
         })

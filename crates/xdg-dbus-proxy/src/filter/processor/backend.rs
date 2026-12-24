@@ -19,12 +19,11 @@ use proxy_runtime::{
 use proxy_transport::{FrameDestination, OutboundFrame};
 
 use crate::{
-    filter::shared::FrameTools,
+    filter::shared::{BUS_ERROR_ACCESS_DENIED, BUS_ERROR_LIMITS_EXCEEDED, BUS_NAME, FrameTools},
     logging::{LogDecision, LogHandle, PolicyLogData, PolicyLogReason},
 };
 
 use super::{
-    FilterProcessor,
     owner_snapshot::OwnerSnapshot,
     state::{ClientCallKind, MatchChange, PendingClientCall},
 };
@@ -89,7 +88,7 @@ impl BackendFrameProcessor {
                 if !allowed {
                     return FrameTools::synthetic_error(
                         header,
-                        FilterProcessor::access_denied_error_name(),
+                        BUS_ERROR_ACCESS_DENIED,
                         "The proxy policy denied this request.",
                         FrameDestination::Backend,
                         allocate_serial(context.client_replies)?,
@@ -126,7 +125,7 @@ impl BackendFrameProcessor {
                         )) => {
                             return FrameTools::synthetic_error(
                                 header,
-                                FilterProcessor::limits_exceeded_error_name(),
+                                BUS_ERROR_LIMITS_EXCEEDED,
                                 "The session pending-reply limit was reached.",
                                 FrameDestination::Backend,
                                 allocate_serial(context.client_replies)?,
@@ -160,9 +159,8 @@ impl BackendFrameProcessor {
             MessageKind::Signal => {
                 let mut signal = frame;
                 let source_header = signal.header().clone();
-                let is_name_owner_changed = source_header.sender()
-                    == Some(FilterProcessor::bus_name())
-                    && source_header.interface() == Some(FilterProcessor::bus_name())
+                let is_name_owner_changed = source_header.sender() == Some(BUS_NAME)
+                    && source_header.interface() == Some(BUS_NAME)
                     && source_header.member() == Some("NameOwnerChanged")
                     && source_header.signature() == "sss";
                 if is_name_owner_changed {
@@ -681,15 +679,11 @@ impl BackendFrameProcessor {
             } else {
                 client_serial - 1
             };
-            let expected_owner = context
-                .owners
-                .read()
-                .owner_of(FilterProcessor::bus_name())
-                .map(str::to_owned);
+            let expected_owner = context.owners.read().owner_of(BUS_NAME).map(str::to_owned);
             let expectation = ReplyExpectation::method_call(
                 context.backend.to_owned(),
                 ExpectedSender::OwnerOf {
-                    name: FilterProcessor::bus_name().to_owned(),
+                    name: BUS_NAME.to_owned(),
                     owner: expected_owner,
                 },
                 ExpectedDestination::Exact(context.client_unique_name.clone()),

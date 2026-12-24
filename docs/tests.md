@@ -66,7 +66,7 @@ main coverage areas are:
 | [`proxy-transport`](../crates/proxy-transport/src/) | Activation environment and listener-FD validation; authentication relays, peer identity, and Unix-FD negotiation; ancillary descriptor/frame association; stable peer PID descriptor ownership, close-on-exec, and cleanup; pathname socket ownership and cleanup; readiness writes; bounded opaque, filtered, and multi-backend pumps, including backpressure, half-close, and descriptor budgets. |
 | [`proxy-policy`](../crates/proxy-policy/src/) | Name and path patterns, including namespace boundaries, canonical PID-ID identity checks, host-versus-namespace requester PID use, missing-mapping denial, and unique policy selectors; route specificity, deny rules, aliases, and backend-scoped unique names; access levels and scoped message rules; bounded match subscriptions; owner snapshots, PID query bounds, and concurrent owner changes. |
 | [`proxy-runtime`](../crates/proxy-runtime/src/) | Dynamic-policy packet contents, response correlation, synthetic replies, peer credentials, and malformed packets; pending-reply source/owner checks; virtual name and owner translation. |
-| [`xdg-dbus-proxy`](../crates/xdg-dbus-proxy/src/) | Positional argument parsing and NUL-delimited `--args` expansion; JSON duplicate-key, field, cross-reference, and resource-limit validation; strict `/proc/<pid>/status` `NSpid` parsing and peer-exit checks; address parsing and activation; single- and multi-backend filter processing; owner monitoring; structured log formatting and bounds. |
+| [`xdg-dbus-proxy`](../crates/xdg-dbus-proxy/src/) | Positional argument parsing and NUL-delimited `--args` expansion; JSON duplicate-key, field, cross-reference, and resource-limit validation; strict `/proc/<pid>/status` `NSpid` parsing and peer-exit checks; address parsing and activation; single- and multi-backend filter processing; owner monitoring; logging migration errors, schema fields, category drop counts, writer drain/failure state, header privacy, and session totals. |
 
 These tests include both synchronous `#[test]` cases and Tokio-driven
 `#[tokio::test]` cases. The workspace test command runs all crate targets
@@ -114,6 +114,8 @@ The real-bus cases exercise:
   backend address.
 - Reply serial correlation across a chain of two proxies when concurrent calls
   complete out of order.
+- JSONL logging records expose schema/category/process fields, honor the
+  message-header allowlist, and omit unselected paths and destinations.
 
 ### Linux and transport boundaries
 
