@@ -1486,6 +1486,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn start_service_allowlist_uses_visible_alias_and_selected_backend() {
+        let visible = "org.public.Portal";
+        let source = "org.internal.Portal";
+        let unapproved = "org.public.Unapproved";
+        let router = Router::new(
+            [String::from("container"), String::from("host")],
+            Some(String::from("host")),
+            vec![RouteRule::new(
+                NamePattern::new(NamePatternKind::Exact, unapproved).unwrap(),
+                "container",
+            )],
+            Vec::new(),
+            vec![AliasSpec::new("container", source, visible)],
+        )
+        .unwrap();
+        let mut policy = Policy::new();
+        policy.add_start_service(visible).unwrap();
+        let host_owners = SharedOwnerTracker::new(32).unwrap();
+        let container_owners = SharedOwnerTracker::new(32).unwrap();
+        let processors = [
+            ("host", host_owners.clone()),
+            ("container", container_owners.clone()),
+        ]
+        .into_iter()
+        .map(|(backend, owners)| {
+            (
+                String::from(backend),
+                FilterProcessor::new(FilterProcessorOptions {
+                    client_host_process_id: None,
+                    client_namespace_process_id: None,
+                    backend: String::from(backend),
+                    policy: policy.clone(),
+                    maximum_pending: 8,
+                    reply_timeout: Duration::from_secs(30),
+                    maximum_names: 32,
+                    router: router.clone(),
+                    dynamic_policy: None,
+                    session_id: 0,
+                    logger: LogHandle::disabled("test"),
+                    owners,
+                })
+                .unwrap(),
+            )
+        })
+        .collect();
+        for owners in [&host_owners, &container_owners] {
+            assert!(owners.claim_snapshot());
+            owners.begin_snapshot().unwrap();
+            owners.apply_snapshot([]).unwrap();
+            owners.finish_snapshot(true);
+        }
+        let mut multi = MultiFilterProcessor::new(router, processors, 32, 4096).unwrap();
+
+        let allowed = multi
+            .process(
+                FrameDirection::ClientToBackend,
+                named_management_call(73, "StartServiceByName", visible),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let container_index = multi.backend_indexes["container"];
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(
+            allowed[0].destination(),
+            FrameDestination::BackendAt(container_index)
+        );
+        let forwarded = Frame::parse(allowed[0].bytes().to_vec(), 4096).unwrap();
+        assert_eq!(
+            forwarded
+                .header()
+                .decode_body_arguments(&forwarded.bytes()[forwarded.header().header_len()..], &[0])
+                .unwrap(),
+            vec![BodyValue::String(source.to_owned())]
+        );
+
+        for (serial, name) in [(74, source), (75, unapproved)] {
+            let denied = multi
+                .process(
+                    FrameDirection::ClientToBackend,
+                    named_management_call(serial, "StartServiceByName", name),
+                    Vec::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(denied.len(), 1);
+            assert_eq!(denied[0].destination(), FrameDestination::Client);
+            let denied = Frame::parse(denied[0].bytes().to_vec(), 4096).unwrap();
+            assert_eq!(denied.header().kind(), MessageKind::Error);
+            assert_eq!(
+                denied.header().error_name(),
+                Some("org.freedesktop.DBus.Error.AccessDenied")
+            );
+            assert_eq!(denied.header().reply_serial(), Some(serial));
+        }
+    }
+
+    #[tokio::test]
     async fn pid_id_ownership_requests_use_the_same_client_pid_on_each_backend() {
         struct OwnershipRequest<'a> {
             serial: u32,

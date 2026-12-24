@@ -222,6 +222,7 @@
       "properties": {
         "see": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
         "talk": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
+        "start_services": { "type": "array", "items": { "$ref": "#/$defs/busName" } },
         "own": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
         "calls": { "type": "array", "items": { "$ref": "#/$defs/callRule" } },
         "broadcasts": { "type": "array", "items": { "$ref": "#/$defs/broadcastRule" } },

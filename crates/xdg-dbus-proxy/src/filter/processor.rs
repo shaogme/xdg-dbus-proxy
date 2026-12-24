@@ -2838,12 +2838,7 @@ mod tests {
         policy
             .add_own(NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap())
             .unwrap();
-        policy
-            .add_access(
-                AccessLevel::Talk,
-                NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
-            )
-            .unwrap();
+        policy.add_start_service("org.example.Visible").unwrap();
         let router = Router::new(
             [String::from("backend")],
             Some(String::from("backend")),
@@ -2902,6 +2897,28 @@ mod tests {
                 ]
             );
         }
+
+        let source_name_request = Frame::parse(
+            management_su_call(40, "StartServiceByName", "org.example.Service", 3),
+            1024,
+        )
+        .unwrap();
+        let denied = processor
+            .process(
+                FrameDirection::ClientToBackend,
+                source_name_request,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.len(), 1);
+        assert_eq!(denied[0].destination(), FrameDestination::Client);
+        let denied = Frame::parse(denied[0].bytes().to_vec(), 1024).unwrap();
+        assert_eq!(denied.header().kind(), MessageKind::Error);
+        assert_eq!(
+            denied.header().error_name(),
+            Some("org.freedesktop.DBus.Error.AccessDenied")
+        );
     }
 
     #[tokio::test]

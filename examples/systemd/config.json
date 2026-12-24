@@ -15,8 +15,8 @@
         "events": ["lifecycle", "connection", "authentication", "routing", "policy"]
       },
       "policy": {
+        "start_services": ["org.freedesktop.portal.Desktop"],
         "talk": [
-          { "kind": "exact", "base": "org.freedesktop.portal.Desktop" },
           { "kind": "pid_id", "base": "org.freedesktop.StatusNotifierItem" }
         ]
       }

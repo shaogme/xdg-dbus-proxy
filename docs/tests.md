@@ -104,6 +104,9 @@ The real-bus cases exercise:
 - Hidden-name behavior for management queries, `ListQueuedOwners` requiring
   SEE, and OWN granting only `RequestName` and `ReleaseName`.
 - Alias translation in bus-management replies and owner-change events.
+- Exact `StartServiceByName` allowlisting across a routed alias: TALK alone is
+  denied, an allowlisted name starts a real D-Bus activated fixture on its
+  selected backend, and a separate narrow call rule is required to invoke it.
 - Name-owner release and reacquisition, including the client's merged bus view.
 - Routing to two physical backends, alias presentation, route precedence,
   deny handling, and fail-closed behavior when a required default is absent.

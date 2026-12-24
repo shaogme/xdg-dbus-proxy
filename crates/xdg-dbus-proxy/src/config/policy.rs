@@ -116,6 +116,8 @@ pub(super) struct PolicyFile {
     #[serde(default)]
     own: Vec<NamePatternFile>,
     #[serde(default)]
+    start_services: Vec<String>,
+    #[serde(default)]
     calls: Vec<CallRuleFile>,
     #[serde(default)]
     broadcasts: Vec<BroadcastRuleFile>,
@@ -144,6 +146,11 @@ impl PolicyConfig {
             result
                 .add_own(convert_name_pattern(pattern)?)
                 .map_err(|error| format!("invalid OWN selector: {error:?}"))?;
+        }
+        for name in policy.start_services {
+            result
+                .add_start_service(name)
+                .map_err(|error| format!("invalid service activation name: {error:?}"))?;
         }
         for call in policy.calls {
             result.add_call_rule(convert_call_rule(call)?);

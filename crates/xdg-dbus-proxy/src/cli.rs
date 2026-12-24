@@ -13,7 +13,8 @@ use std::{
 
 use libc::{F_DUPFD_CLOEXEC, fcntl};
 use proxy_policy::{
-    AccessLevel, BroadcastRule, MessageRule, NamePattern, Policy, PolicyNameSelector, Router,
+    AccessLevel, BroadcastRule, MessageRule, NamePattern, NamePatternKind, Policy,
+    PolicyNameSelector, Router,
 };
 
 use crate::{
@@ -40,6 +41,7 @@ Proxy options (apply to the preceding ADDRESS PATH pair):
   --log                          Enable diagnostic logging
   --see=NAME                     Grant SEE access; use :* for unique names; repeatable
   --talk=NAME                    Grant TALK access; use :* for all unique names; repeatable
+  --start-service=NAME           Allow StartServiceByName for this exact well-known name; repeatable
   --own=NAME                     Grant OWN access; repeatable
   --call=NAME=RULE               Add a method-call rule; repeatable
   --broadcast=NAME=RULE          Add a broadcast-signal rule; repeatable
@@ -64,6 +66,7 @@ struct ProxyOptions {
     auth_identity: String,
     see: Vec<PolicyNameSelector>,
     talk: Vec<PolicyNameSelector>,
+    start_services: Vec<String>,
     own: Vec<NamePattern>,
     calls: Vec<MessageRule>,
     broadcasts: Vec<BroadcastRule>,
@@ -260,6 +263,7 @@ impl ParseState {
                 auth_identity: String::from("proxy"),
                 see: Vec::new(),
                 talk: Vec::new(),
+                start_services: Vec::new(),
                 own: Vec::new(),
                 calls: Vec::new(),
                 broadcasts: Vec::new(),
@@ -292,6 +296,9 @@ impl ParseState {
             value if value.starts_with("--talk=") => proxy
                 .talk
                 .push(parse_policy_selector(&value[7..], "--talk")?),
+            value if value.starts_with("--start-service=") => proxy
+                .start_services
+                .push(parse_start_service(&value[16..], "--start-service")?),
             value if value.starts_with("--own=") => {
                 proxy.own.push(parse_name(&value[6..], "--own")?)
             }
@@ -350,6 +357,11 @@ impl ProxyOptions {
             policy
                 .add_access(AccessLevel::Talk, pattern)
                 .map_err(|error| format!("invalid TALK selector: {error:?}"))?;
+        }
+        for name in self.start_services {
+            policy
+                .add_start_service(name)
+                .map_err(|error| format!("invalid service activation name: {error:?}"))?;
         }
         for pattern in self.own {
             policy
@@ -509,6 +521,7 @@ fn is_proxy_option(text: &str) -> bool {
     ) || [
         "--see=",
         "--talk=",
+        "--start-service=",
         "--own=",
         "--call=",
         "--broadcast=",
@@ -592,6 +605,12 @@ fn parse_policy_selector(value: &str, option: &str) -> Result<PolicyNameSelector
         .map_err(|_| format!("{option} requires a valid D-Bus name pattern or :*"))
 }
 
+fn parse_start_service(value: &str, option: &str) -> Result<String, String> {
+    NamePattern::new(NamePatternKind::Exact, value)
+        .map(|pattern| pattern.base().to_owned())
+        .map_err(|_| format!("{option} requires an exact well-known D-Bus name"))
+}
+
 fn parse_call_rule(value: &str, option: &str) -> Result<MessageRule, String> {
     let (name, rule) = value
         .split_once('=')
@@ -666,6 +685,53 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn start_service_options_accept_only_exact_well_known_names() {
+        let request = Options::parse(
+            [
+                "unix:path=/run/a",
+                "/tmp/a.sock",
+                "--filter",
+                "--start-service=org.freedesktop.portal.Desktop",
+                "--start-service=org.example.Helper",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+        .unwrap();
+        let Request::Start(options) = request else {
+            panic!("expected proxy start request");
+        };
+        assert_eq!(options.proxies[0].start_services.len(), 2);
+        let plan = options.into_plan().unwrap();
+        assert!(
+            plan.proxies[0]
+                .policy
+                .allows_start_service("org.freedesktop.portal.Desktop")
+        );
+        assert!(
+            plan.proxies[0]
+                .policy
+                .allows_start_service("org.example.Helper")
+        );
+        assert!(
+            !plan.proxies[0]
+                .policy
+                .allows_start_service("org.example.Other")
+        );
+
+        for name in ["", ":1.42", "org.example.*", "org"] {
+            assert!(
+                Options::parse(vec![
+                    OsString::from("unix:path=/run/a"),
+                    OsString::from("/tmp/a.sock"),
+                    OsString::from(format!("--start-service={name}")),
+                ],)
+                .is_err()
+            );
+        }
     }
 
     #[test]

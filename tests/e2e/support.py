@@ -115,14 +115,16 @@ class E2ECase(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"timed out waiting for {description} socket {path}")
 
-    def start_bus(self, name="backend"):
+    def start_bus(self, name="backend", service_dir=None):
         self.stage = f"start-{name}-bus"
         bus_path = self.artifact_dir / f"{name}.sock"
         config_path = self.artifact_dir / f"{name}-bus.conf"
+        service_directory = f"<servicedir>{service_dir}</servicedir>" if service_dir else ""
         config_path.write_text(
             "<busconfig>"
             "<type>session</type>"
             f"<listen>{address_for(bus_path)}</listen>"
+            f"{service_directory}"
             "<auth>EXTERNAL</auth>"
             "<policy context='default'>"
             "<allow send_destination='*' eavesdrop='true'/>"

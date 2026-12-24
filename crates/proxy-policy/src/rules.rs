@@ -19,6 +19,7 @@ pub enum PolicyError {
     InvalidMember,
     InvalidLegacyRule,
     InvalidPeerName,
+    InvalidServiceName,
     DuplicateArgumentIndex,
     InvalidReturnSignature,
 }
@@ -883,6 +884,152 @@ mod tests {
             ManagementDecision::Forward {
                 output_signature: "as"
             }
+        );
+    }
+
+    #[test]
+    fn service_activation_allowlist_is_exact_and_independent_from_other_access() {
+        let name = "org.freedesktop.portal.Desktop";
+        let owners = OwnerTracker::new(8).unwrap();
+        let context = context(&owners);
+        let mut talk_policy = Policy::new();
+        talk_policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, name).unwrap(),
+            )
+            .unwrap();
+        let request = |serial, member, signature, requested_name| {
+            let mut body =
+                MessageBuilder::encode_string(requested_name, ByteOrder::Little).unwrap();
+            if signature == "su" {
+                while body.len() % 4 != 0 {
+                    body.push(0);
+                }
+                body.extend_from_slice(&0_u32.to_le_bytes());
+            }
+            Frame::parse(
+                MessageBuilder::new(MessageKind::MethodCall, serial, ByteOrder::Little)
+                    .path("/org/freedesktop/DBus")
+                    .interface(TEST_BUS_NAME)
+                    .member(member)
+                    .destination(TEST_BUS_NAME)
+                    .signature(signature)
+                    .body(body)
+                    .build()
+                    .unwrap(),
+                1024,
+            )
+            .unwrap()
+        };
+        let mut session = SessionPolicyState::default();
+        let denied = request(91, "StartServiceByName", "su", name);
+        assert_eq!(
+            talk_policy.authorize_management_call(
+                denied.header(),
+                &BusManagementCall::new("StartServiceByName", "su", Some(name.to_owned())),
+                &mut session,
+                context,
+            ),
+            ManagementDecision::Deny
+        );
+
+        let mut policy = Policy::new();
+        policy.add_start_service(name).unwrap();
+        policy.add_start_service(name).unwrap();
+        let allowed = request(92, "StartServiceByName", "su", name);
+        assert_eq!(
+            policy.authorize_management_call(
+                allowed.header(),
+                &BusManagementCall::new("StartServiceByName", "su", Some(name.to_owned())),
+                &mut session,
+                context,
+            ),
+            ManagementDecision::Forward {
+                output_signature: "u"
+            }
+        );
+        for (serial, other_name) in [
+            (93, "org.freedesktop.portal.Desktop2"),
+            (94, "org.freedesktop.portal.Desktop.Helper"),
+            (95, ":1.42"),
+        ] {
+            let other = request(serial, "StartServiceByName", "su", other_name);
+            assert_eq!(
+                policy.authorize_management_call(
+                    other.header(),
+                    &BusManagementCall::new(
+                        "StartServiceByName",
+                        "su",
+                        Some(other_name.to_owned()),
+                    ),
+                    &mut session,
+                    context,
+                ),
+                ManagementDecision::Deny
+            );
+        }
+        assert!(policy.add_start_service(":1.42").is_err());
+        assert!(
+            policy
+                .add_start_service("org.freedesktop.portal.*")
+                .is_err()
+        );
+
+        let ordinary = Frame::parse(
+            MessageBuilder::new(MessageKind::MethodCall, 96, ByteOrder::Little)
+                .path("/org/freedesktop/portal/desktop")
+                .interface("org.freedesktop.portal.Desktop")
+                .member("Open")
+                .destination(name)
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        assert!(!policy.allows_call(name, ordinary.header(), context));
+        policy.add_call_rule(
+            MessageRule::new(
+                NamePattern::new(NamePatternKind::Exact, name).unwrap(),
+                None,
+                Some(String::from("org.freedesktop.portal.Desktop")),
+                Some(String::from("Open")),
+            )
+            .unwrap(),
+        );
+        assert!(policy.allows_call(name, ordinary.header(), context));
+        let unrelated_method = Frame::parse(
+            MessageBuilder::new(MessageKind::MethodCall, 97, ByteOrder::Little)
+                .path("/org/freedesktop/portal/desktop")
+                .interface("org.freedesktop.portal.Desktop")
+                .member("Close")
+                .destination(name)
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        assert!(!policy.allows_call(name, unrelated_method.header(), context));
+
+        let ownership = request(98, "RequestName", "su", name);
+        assert_eq!(
+            policy.authorize_management_call(
+                ownership.header(),
+                &BusManagementCall::new("RequestName", "su", Some(name.to_owned())),
+                &mut session,
+                context,
+            ),
+            ManagementDecision::Deny
+        );
+        let wrong_signature = request(99, "StartServiceByName", "s", name);
+        assert_eq!(
+            policy.authorize_management_call(
+                wrong_signature.header(),
+                &BusManagementCall::new("StartServiceByName", "s", Some(name.to_owned())),
+                &mut session,
+                context,
+            ),
+            ManagementDecision::InvalidRequest
         );
     }
 

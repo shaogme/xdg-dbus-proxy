@@ -251,6 +251,12 @@ validates recognized calls such as `Hello`, `AddMatch`, `RemoveMatch`, name
 queries/listing, and ownership operations, including their signatures and
 required access level. `ListQueuedOwners` requires `SEE`; `OWN` alone is not
 enough. Unknown or malformed management calls are denied.
+`StartServiceByName` requires an exact well-known name in the independent
+`start_services` allowlist; `TALK` does not authorize it. The allowlist does
+not grant ordinary calls or signals. The request is matched against the
+client-visible name before alias rewriting, then normal route and alias logic
+forwards an allowed request. It does not depend on an owner snapshot, and
+`ListActivatableNames` does not imply permission to start a listed service.
 `Hello` is accepted once per session. Match subscriptions are parsed and
 tracked per session, capped at 512 entries, and `RemoveMatch` requires a
 matching registered rule. Hidden name queries may receive synthetic

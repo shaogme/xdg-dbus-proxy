@@ -57,6 +57,7 @@ repeated where noted.
 | `--log` | Enable debug-level text logs for lifecycle, connection, authentication, routing, and policy events. Message-header logging is disabled. |
 | `--see=NAME` | Grant `SEE` access to a well-known name pattern or `:*` for unique names. Repeatable. |
 | `--talk=NAME` | Grant `TALK` access to a well-known name pattern or `:*` for unique names. Repeatable. |
+| `--start-service=NAME` | Allow `StartServiceByName` for one exact well-known name. Repeatable; does not allow ordinary calls or signals. |
 | `--own=NAME` | Grant `OWN` access to a name pattern. Repeatable. |
 | `--call=NAME=RULE` | Add a method-call rule. `NAME` may be a well-known name pattern or `:*`. Repeatable; any matching rule can authorize the call. |
 | `--broadcast=NAME=RULE` | Add a broadcast-signal rule. `NAME` may be a well-known name pattern or `:*`. Repeatable; any matching rule can authorize the signal, subject to a client match subscription. |
@@ -117,6 +118,15 @@ permission:
 * `OWN` permits `RequestName` and `ReleaseName` for matching well-known names.
   It does not grant ordinary-message access, name visibility, or read-only
   owner queries.
+
+`StartServiceByName` has a separate exact-name allowlist. `TALK` does not
+authorize service activation, and an allowlist entry does not grant ordinary
+method or signal access. Use `--start-service=org.freedesktop.portal.Desktop`
+or add the name to JSON `policy.start_services`. A narrow `calls` rule can
+grant selected Portal methods separately. Entries match the client-visible
+name before alias rewriting, so list an alias name when clients request it.
+The default is an empty allowlist, and `ListActivatableNames` visibility does
+not grant activation permission.
 
 Backend-initiated method calls and unicast signals can target the client's
 backend unique name or a well-known name currently owned by the client on that
@@ -319,9 +329,23 @@ static policy, and dynamic policy.
 
 ### Filter policy fields
 
-The `policy` object may contain `see`, `talk`, `own`, `calls`, `broadcasts`,
-`callbacks`, and `unicast_signals` arrays. Access arrays contain name-pattern objects such as
+The `policy` object may contain `see`, `talk`, `start_services`, `own`,
+`calls`, `broadcasts`, `callbacks`, and `unicast_signals` arrays. The
+`start_services` array contains exact well-known bus names; unlike access
+arrays, it does not accept namespaces, PID-ID patterns, or unique names.
+Access arrays contain name-pattern objects such as
 `{ "kind": "exact", "base": "org.example.Service" }`.
+
+This policy lets clients request Portal activation without granting ordinary
+Portal calls:
+
+```json
+"policy": {
+  "start_services": ["org.freedesktop.portal.Desktop"]
+}
+```
+
+Add a narrow `calls` rule if a client also needs a particular Portal method.
 
 Call rules require `name` and may specify `path`, `interface`, `member`,
 `return_signature`, and `arguments`. Broadcast rules require `name` and may
@@ -355,7 +379,9 @@ policy service evaluates the call.
 
 Each configured field narrows a rule; all fields and argument predicates in
 one rule must match. Different rules are alternatives. A broad `talk` grant
-allows ordinary calls without a detailed call rule. A dynamic policy service
+allows ordinary calls without a detailed call rule, but never authorizes
+`StartServiceByName`. Service activation is decided only by the exact
+`start_services` list. A dynamic policy service
 is consulted for a matching detailed call rule when broad access has not
 already authorized the call. Broadcast rules also require a matching client
 `AddMatch` subscription.

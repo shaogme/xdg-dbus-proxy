@@ -53,6 +53,11 @@ Grant TALK access to a well-known name pattern or use :* for every valid unique
 name. TALK on :* grants broad access to ordinary calls and signals from all
 unique names; enable it only when the configuration intends that access.
 .TP
+.BI --start-service= NAME
+Allow StartServiceByName for one exact well-known D-Bus name. Repeatable;
+does not grant ordinary method or signal access. TALK does not authorize
+service activation.
+.TP
 .BI --own= NAME
 Grant OWN access to a name pattern. Repeatable; entries accumulate.
 .TP
@@ -87,6 +92,12 @@ OWN, route, and deny rules accept only well-known patterns. Migrate the removed
 --sloppy-names option to --see=:*; the former JSON sloppy_names field is
 replaced by a {"kind":"unique"} entry in policy.see. TALK on :* grants broad
 access to all matching unique names.
+.PP
+StartServiceByName is authorized only for an exact name in the independent
+start_services allowlist. An entry does not grant ordinary calls or signals;
+use a narrow calls rule when a client also needs a selected method. Names are
+matched as requested by the client before alias rewriting. The default list
+is empty. ListActivatableNames does not grant permission to start a service.
 .PP
 Backend method calls and unicast signals may target the client's backend
 unique name or a well-known name currently owned by the client on that backend.

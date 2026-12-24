@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use dbus_wire::{Header, MatchMessage, MatchRule, MessageKind};
 
 use super::{
@@ -17,6 +19,7 @@ pub struct Policy {
     see: Vec<PolicyNameSelector>,
     talk: Vec<PolicyNameSelector>,
     own: Vec<NamePattern>,
+    start_services: HashSet<String>,
     calls: Vec<MessageRule>,
     broadcasts: Vec<BroadcastRule>,
     callbacks: Vec<InboundRule>,
@@ -78,6 +81,19 @@ impl Policy {
             self.own.push(pattern);
         }
         Ok(())
+    }
+
+    pub fn add_start_service(&mut self, name: impl Into<String>) -> Result<(), PolicyError> {
+        let name = name.into();
+        if !Header::is_valid_well_known_name(&name) {
+            return Err(PolicyError::InvalidServiceName);
+        }
+        self.start_services.insert(name);
+        Ok(())
+    }
+
+    pub fn allows_start_service(&self, name: &str) -> bool {
+        self.start_services.contains(name)
     }
 
     pub fn add_call_rule(&mut self, rule: MessageRule) {
@@ -549,17 +565,7 @@ impl Policy {
                     hidden_decision: ManagementDecision::Deny,
                 },
             ),
-            "StartServiceByName" => self.authorize_named(
-                call,
-                session,
-                context,
-                NamedAuthorization {
-                    input_signature: "su",
-                    output_signature: "u",
-                    required_level: AccessLevel::Talk,
-                    hidden_decision: ManagementDecision::Deny,
-                },
-            ),
+            "StartServiceByName" => self.authorize_start_service(call),
             "GetConnectionUnixProcessID" | "GetConnectionUnixUser" => self.authorize_named(
                 call,
                 session,
@@ -762,5 +768,18 @@ impl Policy {
         } else {
             authorization.hidden_decision
         }
+    }
+
+    fn authorize_start_service(&self, call: &BusManagementCall) -> ManagementDecision {
+        if !RuleValidation::has_signature(call.input_signature(), "su") {
+            return ManagementDecision::InvalidRequest;
+        }
+        let Some(name) = call.first_string() else {
+            return ManagementDecision::InvalidRequest;
+        };
+        if !Header::is_valid_well_known_name(name) || !self.allows_start_service(name) {
+            return ManagementDecision::Deny;
+        }
+        RuleValidation::forward("u")
     }
 }

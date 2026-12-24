@@ -19,7 +19,7 @@ or an operating-system package.
 
 - Opaque forwarding for authenticated D-Bus frames.
 - Filtered forwarding with name visibility, access levels, method-call rules,
-  and broadcast-signal rules.
+  broadcast-signal rules, and a separate service-activation allowlist.
 - Routing across multiple Unix D-Bus backends, with aliases and a merged
   client-visible bus view.
 - Optional dynamic authorization through a local Unix `SOCK_SEQPACKET`
@@ -125,6 +125,21 @@ name ownership operations:
 | `SEE` | Makes names visible and permits relevant read-only name and owner queries. |
 | `TALK` | Adds ordinary calls and signals, subject to applicable message checks. |
 | `OWN` | Adds name ownership operations. |
+
+`StartServiceByName` is controlled separately by exact well-known names in
+`policy.start_services` or repeatable `--start-service=NAME` options. `TALK`
+does not authorize starting a service, and a start-service entry does not
+allow ordinary methods or signals. For a Portal that may start but should not
+receive general access, use:
+
+```json
+"policy": {
+  "start_services": ["org.freedesktop.portal.Desktop"]
+}
+```
+
+Add a narrow `calls` rule only when the client needs a specific Portal method.
+For aliases, list the client-visible name.
 
 Backend-initiated method calls and unicast signals may target the client's
 backend unique name or a well-known name currently owned by that client on the

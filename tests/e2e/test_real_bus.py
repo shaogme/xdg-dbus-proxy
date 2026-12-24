@@ -1,6 +1,7 @@
 import asyncio
 import os
 import select
+import sys
 import time
 
 from dbus_next import Message, MessageType
@@ -66,6 +67,122 @@ class RealBusTests(E2ECase):
         if payload != b"x":
             self.fail(f"{name} readiness failed: {self.process_log(process)}")
         return address_for(listener_path), process
+
+    def test_start_service_allowlist_activates_only_named_service_on_routed_backend(self):
+        source_name = "org.internal.Portal"
+        visible_name = "org.public.Portal"
+        service_dir = self.artifact_dir / "services"
+        service_dir.mkdir()
+        service_file = service_dir / "org.internal.Portal.service"
+        service_file.write_text(
+            "[D-BUS Service]\n"
+            f"Name={source_name}\n"
+            f"Exec={sys.executable} {REPO_ROOT / 'tests/e2e/activation_service_fixture.py'} {source_name}\n"
+        )
+        host = self.start_bus("activation-host")
+        container = self.start_bus("activation-container", service_dir=service_dir)
+        backends = [
+            {"name": "host", "address": host},
+            {"name": "container", "address": container},
+        ]
+        alias = [
+            {
+                "backend": "container",
+                "source": source_name,
+                "visible": visible_name,
+            }
+        ]
+        talk_proxy, _talk_process = self.start_proxy(
+            backends,
+            self.basic_proxy(
+                "activation-talk-only",
+                self.artifact_dir / "activation-talk-only.sock",
+                "host",
+                mode="filter",
+                aliases=alias,
+                policy={"talk": [{"kind": "exact", "base": visible_name}]},
+            ),
+        )
+        activation_proxy, _activation_process = self.start_proxy(
+            backends,
+            self.basic_proxy(
+                "activation-allowlist",
+                self.artifact_dir / "activation-allowlist.sock",
+                "host",
+                mode="filter",
+                aliases=alias,
+                policy={
+                    "start_services": [visible_name],
+                    "calls": [
+                        {
+                            "name": {"kind": "exact", "base": visible_name},
+                            "path": {"kind": "exact", "value": "/org/example/Activation"},
+                            "interface": "org.example.Activation1",
+                            "member": "Identify",
+                        }
+                    ],
+                },
+            ),
+        )
+
+        async def exercise():
+            talk_bus = await connect_bus(talk_proxy)
+            try:
+                denied = await timed_call(
+                    talk_bus,
+                    Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="StartServiceByName",
+                        signature="su",
+                        body=[visible_name, 0],
+                    ),
+                )
+                self.assertEqual(denied.message_type, MessageType.ERROR)
+                self.assertEqual(denied.error_name, "org.freedesktop.DBus.Error.AccessDenied")
+            finally:
+                talk_bus.disconnect()
+
+            bus = await connect_bus(activation_proxy)
+            try:
+                started = await timed_call(
+                    bus,
+                    Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="StartServiceByName",
+                        signature="su",
+                        body=[visible_name, 0],
+                    ),
+                )
+                self.assertEqual(expect_method_return(started, "u"), [1])
+                identified = await timed_call(
+                    bus,
+                    Message(
+                        destination=visible_name,
+                        path="/org/example/Activation",
+                        interface="org.example.Activation1",
+                        member="Identify",
+                    ),
+                )
+                self.assertEqual(expect_method_return(identified, "s"), ["activated"])
+                unrelated = await timed_call(
+                    bus,
+                    Message(
+                        destination=visible_name,
+                        path="/org/example/Activation",
+                        interface="org.example.Activation1",
+                        member="Shutdown",
+                    ),
+                )
+                self.assertEqual(unrelated.message_type, MessageType.ERROR)
+                self.assertEqual(unrelated.error_name, "org.freedesktop.DBus.Error.AccessDenied")
+            finally:
+                bus.disconnect()
+
+        run_async(exercise())
 
     def test_opaque_method_and_broadcast_signal_cross_real_bus(self):
         backend = self.start_bus()

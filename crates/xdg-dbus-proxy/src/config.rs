@@ -760,6 +760,42 @@ mod tests {
     }
 
     #[test]
+    fn version_one_accepts_only_exact_well_known_start_service_names() {
+        let configured = FILTER_CONFIG.replace(
+            "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
+            "\"policy\": {\"start_services\": [\"org.freedesktop.portal.Desktop\", \"org.example.Helper\"]}",
+        );
+        let plan = Config::parse(configured.as_bytes()).unwrap();
+        assert!(
+            plan.proxies[0]
+                .policy
+                .allows_start_service("org.freedesktop.portal.Desktop")
+        );
+        assert!(
+            plan.proxies[0]
+                .policy
+                .allows_start_service("org.example.Helper")
+        );
+        assert!(
+            !plan.proxies[0]
+                .policy
+                .allows_start_service("org.example.Other")
+        );
+
+        for invalid in [":1.42", "org.example.*", "org"] {
+            let invalid_config = configured.replace("org.example.Helper", invalid);
+            assert!(parse_error(&invalid_config).contains("service activation name"));
+        }
+
+        let without_start_services = Config::parse(FILTER_CONFIG.as_bytes()).unwrap();
+        assert!(
+            !without_start_services.proxies[0]
+                .policy
+                .allows_start_service("org.example.Visible")
+        );
+    }
+
+    #[test]
     fn version_one_accepts_separate_backend_inbound_rule_groups() {
         let policy = r#""policy": {
             "own": [{"kind": "exact", "base": "org.example.Owner"}],
