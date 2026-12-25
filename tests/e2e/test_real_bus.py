@@ -254,7 +254,7 @@ class RealBusTests(E2ECase):
                 return False
 
             bus.add_message_handler(receive)
-            rule = "type='signal',interface='org.example.Fixture',member='Changed'"
+            rule = "type='signal', interface='org.example.Fixture', member='Changed'"
             try:
                 added = await timed_call(
                     bus,
@@ -285,7 +285,7 @@ class RealBusTests(E2ECase):
                         interface="org.freedesktop.DBus",
                         member="RemoveMatch",
                         signature="s",
-                        body=[rule],
+                        body=["type='signal',interface='org.example.Fixture',member='Changed'"],
                     ),
                 )
                 expect_method_return(removed)

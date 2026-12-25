@@ -3246,7 +3246,7 @@ mod tests {
     #[tokio::test]
     async fn match_rule_arguments_filter_broadcast_signals() {
         let mut processor = Helpers::processor_with_talk();
-        let rule = "type='signal',interface='org.example.Signal',arg0='allowed'";
+        let rule = "type='signal', interface='org.example.Signal', arg0='allowed'";
         let add_match = Frame::parse(Helpers::add_match_call(9, rule), 1024).unwrap();
         let forwarded = processor
             .process(FrameDirection::ClientToBackend, add_match, Vec::new())
@@ -3358,7 +3358,8 @@ mod tests {
                 .is_empty()
         );
 
-        let remove_match = Frame::parse(Helpers::remove_match_call(11, rule), 1024).unwrap();
+        let remove_rule = "type='signal',interface='org.example.Signal',arg0='allowed'";
+        let remove_match = Frame::parse(Helpers::remove_match_call(11, remove_rule), 1024).unwrap();
         let forwarded = processor
             .process(FrameDirection::ClientToBackend, remove_match, Vec::new())
             .await

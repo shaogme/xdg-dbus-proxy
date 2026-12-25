@@ -51,6 +51,11 @@ struct RulePair {
     value: String,
 }
 
+struct MatchRuleParser<'a> {
+    input: &'a [u8],
+    position: usize,
+}
+
 impl PartialEq for MatchRule {
     fn eq(&self, other: &Self) -> bool {
         self.kind == other.kind
@@ -73,38 +78,7 @@ impl MatchRule {
         if input.len() > MAX_MATCH_RULE_BYTES {
             return Err(MatchRuleError::TooLong);
         }
-        let mut rule = Self {
-            kind: None,
-            sender: None,
-            interface: None,
-            member: None,
-            path: None,
-            path_namespace: None,
-            destination: None,
-            arguments: ArgumentValues::new(),
-            argument_paths: ArgumentValues::new(),
-            arg0_namespace: None,
-            eavesdrop_seen: false,
-        };
-        let mut position = 0;
-        while position < input.len() {
-            let pair = parse_pair(input.as_bytes(), &mut position)?;
-            rule.apply(pair)?;
-            if position == input.len() {
-                break;
-            }
-            if input.as_bytes()[position] != b',' {
-                return Err(MatchRuleError::InvalidSyntax);
-            }
-            position += 1;
-            if position == input.len() {
-                return Err(MatchRuleError::InvalidSyntax);
-            }
-        }
-        if rule.path.is_some() && rule.path_namespace.is_some() {
-            return Err(MatchRuleError::ConflictingPathKeys);
-        }
-        Ok(rule)
+        MatchRuleParser::new(input).parse()
     }
 
     pub fn matches(&self, message: MatchMessage<'_>) -> bool {
@@ -289,73 +263,128 @@ impl MatchRule {
     }
 }
 
+impl<'a> MatchRuleParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            input: input.as_bytes(),
+            position: 0,
+        }
+    }
+
+    fn parse(mut self) -> Result<MatchRule, MatchRuleError> {
+        let mut rule = MatchRule {
+            kind: None,
+            sender: None,
+            interface: None,
+            member: None,
+            path: None,
+            path_namespace: None,
+            destination: None,
+            arguments: ArgumentValues::new(),
+            argument_paths: ArgumentValues::new(),
+            arg0_namespace: None,
+            eavesdrop_seen: false,
+        };
+        while self.position < self.input.len() {
+            let pair = self.parse_pair()?;
+            rule.apply(pair)?;
+            if self.position == self.input.len() {
+                break;
+            }
+            if self.input[self.position] != b',' {
+                return Err(MatchRuleError::InvalidSyntax);
+            }
+            self.position += 1;
+            if self.position == self.input.len() {
+                return Err(MatchRuleError::InvalidSyntax);
+            }
+        }
+        if rule.path.is_some() && rule.path_namespace.is_some() {
+            return Err(MatchRuleError::ConflictingPathKeys);
+        }
+        Ok(rule)
+    }
+
+    fn parse_pair(&mut self) -> Result<RulePair, MatchRuleError> {
+        self.skip_pair_whitespace();
+        let key_start = self.position;
+        while self
+            .input
+            .get(self.position)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            self.position += 1;
+        }
+        if self.position == key_start || self.input.get(self.position) != Some(&b'=') {
+            return Err(MatchRuleError::InvalidSyntax);
+        }
+        let key = from_utf8(&self.input[key_start..self.position])
+            .map_err(|_| MatchRuleError::InvalidSyntax)?
+            .to_owned();
+        self.position += 1;
+        let value = self.parse_value()?;
+        Ok(RulePair { key, value })
+    }
+
+    fn parse_value(&mut self) -> Result<String, MatchRuleError> {
+        let mut value = Vec::new();
+        let mut quoted = false;
+        let mut started = false;
+        while let Some(byte) = self.input.get(self.position).copied() {
+            if quoted {
+                if byte == b'\'' {
+                    quoted = false;
+                } else {
+                    value.push(byte);
+                }
+                self.position += 1;
+                continue;
+            }
+            match byte {
+                b',' => break,
+                b'\'' => {
+                    quoted = true;
+                    started = true;
+                    self.position += 1;
+                }
+                b'\\' if self.input.get(self.position + 1) == Some(&b'\'') => {
+                    value.push(b'\'');
+                    started = true;
+                    self.position += 2;
+                }
+                b'\\' => {
+                    value.push(byte);
+                    started = true;
+                    self.position += 1;
+                }
+                _ => {
+                    value.push(byte);
+                    started = true;
+                    self.position += 1;
+                }
+            }
+        }
+        if quoted || !started {
+            return Err(MatchRuleError::InvalidSyntax);
+        }
+        String::from_utf8(value).map_err(|_| MatchRuleError::InvalidValue)
+    }
+
+    fn skip_pair_whitespace(&mut self) {
+        while self
+            .input
+            .get(self.position)
+            .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+        {
+            self.position += 1;
+        }
+    }
+}
+
 fn append_optional_pair(pairs: &mut Vec<(String, String)>, key: &str, value: Option<&str>) {
     if let Some(value) = value {
         pairs.push((key.to_owned(), value.to_owned()));
     }
-}
-
-fn parse_pair(input: &[u8], position: &mut usize) -> Result<RulePair, MatchRuleError> {
-    let key_start = *position;
-    while input
-        .get(*position)
-        .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-    {
-        *position += 1;
-    }
-    if *position == key_start || input.get(*position) != Some(&b'=') {
-        return Err(MatchRuleError::InvalidSyntax);
-    }
-    let key = from_utf8(&input[key_start..*position])
-        .map_err(|_| MatchRuleError::InvalidSyntax)?
-        .to_owned();
-    *position += 1;
-    let value = parse_value(input, position)?;
-    Ok(RulePair { key, value })
-}
-
-fn parse_value(input: &[u8], position: &mut usize) -> Result<String, MatchRuleError> {
-    let mut value = Vec::new();
-    let mut quoted = false;
-    let mut started = false;
-    while let Some(byte) = input.get(*position).copied() {
-        if quoted {
-            if byte == b'\'' {
-                quoted = false;
-            } else {
-                value.push(byte);
-            }
-            *position += 1;
-            continue;
-        }
-        match byte {
-            b',' => break,
-            b'\'' => {
-                quoted = true;
-                started = true;
-                *position += 1;
-            }
-            b'\\' if input.get(*position + 1) == Some(&b'\'') => {
-                value.push(b'\'');
-                started = true;
-                *position += 2;
-            }
-            b'\\' => {
-                value.push(byte);
-                started = true;
-                *position += 1;
-            }
-            _ => {
-                value.push(byte);
-                started = true;
-                *position += 1;
-            }
-        }
-    }
-    if quoted || !started {
-        return Err(MatchRuleError::InvalidSyntax);
-    }
-    String::from_utf8(value).map_err(|_| MatchRuleError::InvalidValue)
 }
 
 fn serialize_value(value: &str) -> String {
@@ -528,6 +557,53 @@ mod tests {
     }
 
     #[test]
+    fn parses_chromium_style_separator_whitespace_and_normalizes_it() {
+        let canonical = "type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',path='/org/freedesktop/portal/desktop/request/1_42306/8656E50ACE7460B02AB708F448698F99'";
+        let expected = MatchRule::parse(canonical).unwrap();
+        let variants = [
+            canonical,
+            " type='signal', sender='org.freedesktop.portal.Desktop', interface='org.freedesktop.portal.Request', path='/org/freedesktop/portal/desktop/request/1_42306/8656E50ACE7460B02AB708F448698F99'",
+            "\ttype='signal',  sender='org.freedesktop.portal.Desktop',\tinterface='org.freedesktop.portal.Request', \tpath='/org/freedesktop/portal/desktop/request/1_42306/8656E50ACE7460B02AB708F448698F99'",
+        ];
+
+        for variant in variants {
+            let parsed = MatchRule::parse(variant).unwrap();
+            assert_eq!(parsed, expected, "{variant:?}");
+            assert_eq!(parsed.to_wire_string(), canonical);
+        }
+    }
+
+    #[test]
+    fn preserves_value_whitespace_and_rejects_malformed_separators() {
+        let rule = MatchRule::parse("arg0=' before ', \targ1=' after '").unwrap();
+        assert_eq!(rule.to_wire_string(), "arg0=' before ',arg1=' after '");
+        assert_ne!(
+            rule,
+            MatchRule::parse("arg0='before',arg1='after'").unwrap()
+        );
+
+        for invalid in [
+            " ",
+            "\t",
+            "type='signal',",
+            "type='signal', ",
+            "type='signal',\t",
+            "type='signal',,member='Changed'",
+            "type='signal', ,member='Changed'",
+        ] {
+            assert_eq!(
+                MatchRule::parse(invalid),
+                Err(MatchRuleError::InvalidSyntax),
+                "{invalid:?}"
+            );
+        }
+        assert_eq!(
+            MatchRule::parse("type='signal' "),
+            Err(MatchRuleError::InvalidValue)
+        );
+    }
+
+    #[test]
     fn validates_match_rule_keys_eavesdrop_and_duplicates() {
         assert!(MatchRule::parse("eavesdrop='false',type='signal'").is_ok());
         assert_eq!(
@@ -580,6 +656,12 @@ mod tests {
 
         let over_limit = format!("{prefix}{}{suffix}", "a".repeat(value_bytes + 1));
         assert_eq!(MatchRule::parse(&over_limit), Err(MatchRuleError::TooLong));
+
+        let over_limit_with_boundary_whitespace = format!(" {at_limit}");
+        assert_eq!(
+            MatchRule::parse(&over_limit_with_boundary_whitespace),
+            Err(MatchRuleError::TooLong)
+        );
     }
 
     #[test]

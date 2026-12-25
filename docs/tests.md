@@ -62,7 +62,7 @@ main coverage areas are:
 
 | Crate and source area | Behaviors covered |
 | --- | --- |
-| [`dbus-wire`](../crates/dbus-wire/src/) | Authentication state transitions and configured line limits; header, signature, and body validation; frame boundaries and oversized arrays; message construction and rewrites in both byte orders; match-rule parsing, escaping, matching, alias rewriting, and serialization. |
+| [`dbus-wire`](../crates/dbus-wire/src/) | Authentication state transitions and configured line limits; header, signature, and body validation; frame boundaries and oversized arrays; message construction and rewrites in both byte orders; match-rule parsing, comma-boundary whitespace normalization, value whitespace preservation, escaping, matching, alias rewriting, and serialization. |
 | [`proxy-transport`](../crates/proxy-transport/src/) | Activation environment and listener-FD validation; authentication relays, peer identity, and Unix-FD negotiation; ancillary descriptor/frame association; stable peer PID descriptor ownership, close-on-exec, and cleanup; pathname socket ownership and cleanup; readiness writes; bounded opaque, filtered, and multi-backend pumps, including backpressure, half-close, and descriptor budgets. |
 | [`proxy-policy`](../crates/proxy-policy/src/) | Name and path patterns, including namespace boundaries, canonical PID-ID identity checks, host-versus-namespace requester PID use, missing-mapping denial, and unique policy selectors; route specificity, deny rules, aliases, and backend-scoped unique names; access levels and scoped message rules; bounded match subscriptions; owner snapshots, PID query bounds, and concurrent owner changes. |
 | [`proxy-runtime`](../crates/proxy-runtime/src/) | Dynamic-policy packet contents, response correlation, synthetic replies, peer credentials, and malformed packets; pending-reply source/owner checks; virtual name and owner translation. |
@@ -85,7 +85,8 @@ cleans up its child processes. It does not rely on the caller's session bus.
 The real-bus cases exercise:
 
 - Opaque method calls and broadcast signals across a real local bus.
-- `AddMatch` and `RemoveMatch`, rejection of eavesdrop match rules, and the
+- `AddMatch` with comma-separated formatting whitespace and `RemoveMatch` with
+  a different spacing form, rejection of eavesdrop match rules, and the
   512-entry match-rule limit (the 513th request receives a limit error).
 - PID-ID authorization against backend-reported process IDs, including
   mismatched owner PIDs, owner replacement, aliases, multi-backend isolation,

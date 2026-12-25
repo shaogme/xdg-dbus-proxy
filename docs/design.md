@@ -259,7 +259,10 @@ forwards an allowed request. It does not depend on an owner snapshot, and
 `ListActivatableNames` does not imply permission to start a listed service.
 `Hello` is accepted once per session. Match subscriptions are parsed and
 tracked per session, capped at 512 entries, and `RemoveMatch` requires a
-matching registered rule. Hidden name queries may receive synthetic
+matching registered rule. Match rules allow ASCII spaces and horizontal tabs
+at the start and after commas; these separator bytes are omitted from the
+canonical rule forwarded to backends, while value whitespace is preserved.
+Hidden name queries may receive synthetic
 `NameHasOwner=false` results or an
 `org.freedesktop.DBus.Error.NameHasNoOwner` error for `GetNameOwner` instead
 of exposing a backend name. The processor also constructs synthetic
