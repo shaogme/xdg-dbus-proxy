@@ -113,7 +113,7 @@ class RealBusTests(E2ECase):
                 mode="filter",
                 aliases=alias,
                 policy={
-                    "start_services": [visible_name],
+                    "start_services": [{"kind": "exact", "base": visible_name}],
                     "calls": [
                         {
                             "name": {"kind": "exact", "base": visible_name},

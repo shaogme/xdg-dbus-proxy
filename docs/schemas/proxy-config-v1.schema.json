@@ -72,6 +72,16 @@
         }
       ]
     },
+    "serviceSelector": {
+      "description": "StartServiceByName authorization accepts exact names or a dot-delimited namespace including its base name.",
+      "type": "object",
+      "required": ["kind", "base"],
+      "properties": {
+        "kind": { "enum": ["exact", "namespace"] },
+        "base": { "$ref": "#/$defs/busName" }
+      },
+      "additionalProperties": false
+    },
     "pathPattern": {
       "type": "object",
       "required": ["kind", "value"],
@@ -222,7 +232,7 @@
       "properties": {
         "see": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
         "talk": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
-        "start_services": { "type": "array", "items": { "$ref": "#/$defs/busName" } },
+        "start_services": { "type": "array", "items": { "$ref": "#/$defs/serviceSelector" } },
         "own": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
         "calls": { "type": "array", "items": { "$ref": "#/$defs/callRule" } },
         "broadcasts": { "type": "array", "items": { "$ref": "#/$defs/broadcastRule" } },

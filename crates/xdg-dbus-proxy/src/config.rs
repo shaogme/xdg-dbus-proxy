@@ -780,10 +780,10 @@ mod tests {
     }
 
     #[test]
-    fn version_one_accepts_only_exact_well_known_start_service_names() {
+    fn version_one_accepts_exact_and_namespace_start_service_selectors() {
         let configured = FILTER_CONFIG.replace(
             "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
-            "\"policy\": {\"start_services\": [\"org.freedesktop.portal.Desktop\", \"org.example.Helper\"]}",
+            "\"policy\": {\"start_services\": [{\"kind\": \"exact\", \"base\": \"org.freedesktop.portal.Desktop\"}, {\"kind\": \"namespace\", \"base\": \"org.example.Helper\"}]}",
         );
         let plan = Config::parse(configured.as_bytes()).unwrap();
         assert!(
@@ -797,15 +797,35 @@ mod tests {
                 .allows_start_service("org.example.Helper")
         );
         assert!(
+            plan.proxies[0]
+                .policy
+                .allows_start_service("org.example.Helper.Profile")
+        );
+        assert!(
+            !plan.proxies[0]
+                .policy
+                .allows_start_service("org.example.Helper2")
+        );
+        assert!(
             !plan.proxies[0]
                 .policy
                 .allows_start_service("org.example.Other")
         );
 
-        for invalid in [":1.42", "org.example.*", "org"] {
-            let invalid_config = configured.replace("org.example.Helper", invalid);
-            assert!(parse_error(&invalid_config).contains("service activation name"));
+        let exact_selector = r#"{"kind": "exact", "base": "org.freedesktop.portal.Desktop"}"#;
+        let invalid_selectors = [
+            r#""org.freedesktop.portal.Desktop""#,
+            r#"{"kind":"pid_id","base":"org.example.Helper"}"#,
+            r#"{"kind":"unique"}"#,
+            r#"{"kind":"exact","base":"org.example.Helper","extra":true}"#,
+            r#"{"kind":"exact","base":":1.42"}"#,
+        ];
+        for invalid_selector in invalid_selectors {
+            let invalid_config = configured.replace(exact_selector, invalid_selector);
+            assert!(Config::parse(invalid_config.as_bytes()).is_err());
         }
+        let legacy = configured.replace(exact_selector, r#""org.freedesktop.portal.Desktop""#);
+        assert!(parse_error(&legacy).contains("kind"));
 
         let without_start_services = Config::parse(FILTER_CONFIG.as_bytes()).unwrap();
         assert!(

@@ -1526,6 +1526,9 @@ mod tests {
     async fn start_service_allowlist_uses_visible_alias_and_selected_backend() {
         let visible = "org.public.Portal";
         let source = "org.internal.Portal";
+        let namespace = "org.public.Firefox";
+        let namespace_child = "org.public.Firefox.profile_1";
+        let namespace_source_child = "org.internal.Firefox.profile_1";
         let unapproved = "org.public.Unapproved";
         let router = Router::new(
             [String::from("container"), String::from("host")],
@@ -1535,11 +1538,15 @@ mod tests {
                 "container",
             )],
             Vec::new(),
-            vec![AliasSpec::new("container", source, visible)],
+            vec![
+                AliasSpec::new("container", source, visible),
+                AliasSpec::new("container", namespace_source_child, namespace_child),
+            ],
         )
         .unwrap();
         let mut policy = Policy::new();
-        policy.add_start_service(visible).unwrap();
+        policy.add_start_service(NamePattern::new(NamePatternKind::Exact, visible).unwrap());
+        policy.add_start_service(NamePattern::new(NamePatternKind::Namespace, namespace).unwrap());
         let host_owners = SharedOwnerTracker::new(32).unwrap();
         let container_owners = SharedOwnerTracker::new(32).unwrap();
         let processors = [
@@ -1576,30 +1583,40 @@ mod tests {
         }
         let mut multi = MultiFilterProcessor::new(router, processors, 32, 4096).unwrap();
 
-        let allowed = multi
-            .process(
-                FrameDirection::ClientToBackend,
-                named_management_call(73, "StartServiceByName", visible),
-                Vec::new(),
-            )
-            .await
-            .unwrap();
         let container_index = multi.backend_indexes["container"];
-        assert_eq!(allowed.len(), 1);
-        assert_eq!(
-            allowed[0].destination(),
-            FrameDestination::BackendAt(container_index)
-        );
-        let forwarded = Frame::parse(allowed[0].bytes().to_vec(), 4096).unwrap();
-        assert_eq!(
-            forwarded
-                .header()
-                .decode_body_arguments(&forwarded.bytes()[forwarded.header().header_len()..], &[0])
-                .unwrap(),
-            vec![BodyValue::String(source.to_owned())]
-        );
+        for (serial, name) in [(73, visible), (76, namespace_child)] {
+            let allowed = multi
+                .process(
+                    FrameDirection::ClientToBackend,
+                    named_management_call(serial, "StartServiceByName", name),
+                    Vec::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(allowed.len(), 1);
+            assert_eq!(
+                allowed[0].destination(),
+                FrameDestination::BackendAt(container_index)
+            );
+            let forwarded = Frame::parse(allowed[0].bytes().to_vec(), 4096).unwrap();
+            let forwarded_name = if name == visible {
+                source
+            } else {
+                namespace_source_child
+            };
+            assert_eq!(
+                forwarded
+                    .header()
+                    .decode_body_arguments(
+                        &forwarded.bytes()[forwarded.header().header_len()..],
+                        &[0]
+                    )
+                    .unwrap(),
+                vec![BodyValue::String(forwarded_name.to_owned())]
+            );
+        }
 
-        for (serial, name) in [(74, source), (75, unapproved)] {
+        for (serial, name) in [(74, source), (77, namespace_source_child), (75, unapproved)] {
             let denied = multi
                 .process(
                     FrameDirection::ClientToBackend,

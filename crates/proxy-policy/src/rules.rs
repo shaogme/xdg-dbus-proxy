@@ -19,7 +19,6 @@ pub enum PolicyError {
     InvalidMember,
     InvalidLegacyRule,
     InvalidPeerName,
-    InvalidServiceName,
     DuplicateArgumentIndex,
     InvalidReturnSignature,
 }
@@ -888,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn service_activation_allowlist_is_exact_and_independent_from_other_access() {
+    fn service_activation_patterns_are_independent_from_other_access() {
         let name = "org.freedesktop.portal.Desktop";
         let owners = OwnerTracker::new(8).unwrap();
         let context = context(&owners);
@@ -935,8 +934,9 @@ mod tests {
         );
 
         let mut policy = Policy::new();
-        policy.add_start_service(name).unwrap();
-        policy.add_start_service(name).unwrap();
+        let exact = NamePattern::new(NamePatternKind::Exact, name).unwrap();
+        policy.add_start_service(exact.clone());
+        policy.add_start_service(exact);
         let allowed = request(92, "StartServiceByName", "su", name);
         assert_eq!(
             policy.authorize_management_call(
@@ -969,11 +969,34 @@ mod tests {
                 ManagementDecision::Deny
             );
         }
-        assert!(policy.add_start_service(":1.42").is_err());
-        assert!(
-            policy
-                .add_start_service("org.freedesktop.portal.*")
-                .is_err()
+        let namespace =
+            NamePattern::new(NamePatternKind::Namespace, "org.example.Firefox").unwrap();
+        policy.add_start_service(namespace);
+        assert!(policy.allows_start_service("org.example.Firefox"));
+        assert!(policy.allows_start_service("org.example.Firefox.profile_1"));
+        assert!(!policy.allows_start_service("org.example.Firefox2"));
+        assert!(!policy.allows_start_service("org.example.Other"));
+        assert!(!policy.allows_start_service(":1.42"));
+        let namespace_request = request(
+            100,
+            "StartServiceByName",
+            "su",
+            "org.example.Firefox.profile_1",
+        );
+        assert_eq!(
+            policy.authorize_management_call(
+                namespace_request.header(),
+                &BusManagementCall::new(
+                    "StartServiceByName",
+                    "su",
+                    Some(String::from("org.example.Firefox.profile_1")),
+                ),
+                &mut session,
+                context,
+            ),
+            ManagementDecision::Forward {
+                output_signature: "u"
+            }
         );
 
         let ordinary = Frame::parse(

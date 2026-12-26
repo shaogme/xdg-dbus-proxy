@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use dbus_wire::{Header, MatchMessage, MatchRule, MessageKind};
 
 use super::{
@@ -19,7 +17,7 @@ pub struct Policy {
     see: Vec<PolicyNameSelector>,
     talk: Vec<PolicyNameSelector>,
     own: Vec<NamePattern>,
-    start_services: HashSet<String>,
+    start_services: Vec<NamePattern>,
     calls: Vec<MessageRule>,
     broadcasts: Vec<BroadcastRule>,
     callbacks: Vec<InboundRule>,
@@ -83,17 +81,18 @@ impl Policy {
         Ok(())
     }
 
-    pub fn add_start_service(&mut self, name: impl Into<String>) -> Result<(), PolicyError> {
-        let name = name.into();
-        if !Header::is_valid_well_known_name(&name) {
-            return Err(PolicyError::InvalidServiceName);
+    pub fn add_start_service(&mut self, pattern: NamePattern) {
+        if !self.start_services.contains(&pattern) {
+            self.start_services.push(pattern);
         }
-        self.start_services.insert(name);
-        Ok(())
     }
 
     pub fn allows_start_service(&self, name: &str) -> bool {
-        self.start_services.contains(name)
+        Header::is_valid_well_known_name(name)
+            && self
+                .start_services
+                .iter()
+                .any(|pattern| pattern.matches(name))
     }
 
     pub fn add_call_rule(&mut self, rule: MessageRule) {
@@ -781,5 +780,22 @@ impl Policy {
             return ManagementDecision::Deny;
         }
         RuleValidation::forward("u")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{NamePattern, NamePatternKind};
+
+    use super::Policy;
+
+    #[test]
+    fn start_service_patterns_are_deduplicated() {
+        let pattern = NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap();
+        let mut policy = Policy::new();
+        policy.add_start_service(pattern.clone());
+        policy.add_start_service(pattern);
+
+        assert_eq!(policy.start_services.len(), 1);
     }
 }

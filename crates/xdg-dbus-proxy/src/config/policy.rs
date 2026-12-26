@@ -3,8 +3,8 @@ use proxy_policy::{
     NamePattern, NamePatternKind, PathPattern, PathPatternKind, Policy, PolicyNameSelector,
     PredicateValue,
 };
-use serde::Deserialize;
-use serde_json::{Number, Value};
+use serde::{Deserialize, Deserializer, de::Error as DeError};
+use serde_json::{Number, Value, from_value};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,6 +21,13 @@ enum PolicyNameSelectorFile {
     Namespace { base: String },
     PidId { base: String },
     Unique,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ServiceSelectorFile {
+    Exact { base: String },
+    Namespace { base: String },
 }
 
 #[derive(Deserialize)]
@@ -115,8 +122,8 @@ pub(super) struct PolicyFile {
     talk: Vec<PolicyNameSelectorFile>,
     #[serde(default)]
     own: Vec<NamePatternFile>,
-    #[serde(default)]
-    start_services: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_service_selectors")]
+    start_services: Vec<ServiceSelectorFile>,
     #[serde(default)]
     calls: Vec<CallRuleFile>,
     #[serde(default)]
@@ -128,6 +135,25 @@ pub(super) struct PolicyFile {
 }
 
 pub(super) struct PolicyConfig;
+
+fn deserialize_service_selectors<'de, D>(
+    deserializer: D,
+) -> Result<Vec<ServiceSelectorFile>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Vec::<Value>::deserialize(deserializer)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, selector)| {
+            from_value(selector).map_err(|error| {
+                D::Error::custom(format!(
+                    "policy.start_services[{index}] must be an object with kind and base: {error}"
+                ))
+            })
+        })
+        .collect()
+}
 
 impl PolicyConfig {
     pub(super) fn convert(policy: PolicyFile) -> Result<Policy, String> {
@@ -147,10 +173,8 @@ impl PolicyConfig {
                 .add_own(convert_name_pattern(pattern)?)
                 .map_err(|error| format!("invalid OWN selector: {error:?}"))?;
         }
-        for name in policy.start_services {
-            result
-                .add_start_service(name)
-                .map_err(|error| format!("invalid service activation name: {error:?}"))?;
+        for selector in policy.start_services {
+            result.add_start_service(convert_service_selector(selector)?);
         }
         for call in policy.calls {
             result.add_call_rule(convert_call_rule(call)?);
@@ -173,6 +197,15 @@ impl PolicyConfig {
         }
         Ok(result)
     }
+}
+
+fn convert_service_selector(selector: ServiceSelectorFile) -> Result<NamePattern, String> {
+    let (kind, base) = match selector {
+        ServiceSelectorFile::Exact { base } => (NamePatternKind::Exact, base),
+        ServiceSelectorFile::Namespace { base } => (NamePatternKind::Namespace, base),
+    };
+    NamePattern::new(kind, base)
+        .map_err(|error| format!("invalid service activation selector: {error:?}"))
 }
 
 fn convert_inbound_rule(rule: InboundRuleFile) -> Result<InboundRule, String> {

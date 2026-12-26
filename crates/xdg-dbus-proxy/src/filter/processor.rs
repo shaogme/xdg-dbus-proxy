@@ -2759,7 +2759,9 @@ mod tests {
         policy
             .add_own(NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap())
             .unwrap();
-        policy.add_start_service("org.example.Visible").unwrap();
+        policy.add_start_service(
+            NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
+        );
         let router = Router::new(
             [String::from("backend")],
             Some(String::from("backend")),

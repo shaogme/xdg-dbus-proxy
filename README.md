@@ -126,17 +126,24 @@ name ownership operations:
 | `TALK` | Adds ordinary calls and signals, subject to applicable message checks. |
 | `OWN` | Adds name ownership operations. |
 
-`StartServiceByName` is controlled separately by exact well-known names in
-`policy.start_services` or repeatable `--start-service=NAME` options. `TALK`
-does not authorize starting a service, and a start-service entry does not
-allow ordinary methods or signals. For a Portal that may start but should not
-receive general access, use:
+`StartServiceByName` is controlled separately by exact well-known names or
+dot-delimited namespaces in `policy.start_services` or repeatable
+`--start-service=NAME` options. The CLI accepts `NAME.*` for a namespace.
+`TALK` does not authorize starting a service, and a start-service entry does
+not allow ordinary methods or signals. For a Portal that may start but should
+not receive general access, use:
 
 ```json
 "policy": {
-  "start_services": ["org.freedesktop.portal.Desktop"]
+  "start_services": [
+    { "kind": "exact", "base": "org.freedesktop.portal.Desktop" },
+    { "kind": "namespace", "base": "org.example.Firefox" }
+  ]
 }
 ```
+
+The namespace selector also matches its base name and names separated from
+the base by a dot, such as `org.example.Firefox.profile_1`.
 
 Add a narrow `calls` rule only when the client needs a specific Portal method.
 For aliases, list the client-visible name.

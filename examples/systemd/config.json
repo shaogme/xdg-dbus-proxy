@@ -15,7 +15,9 @@
         "categories": ["lifecycle", "connection", "authentication", "backend", "routing", "policy", "protocol", "resource"]
       },
       "policy": {
-        "start_services": ["org.freedesktop.portal.Desktop"],
+        "start_services": [
+          { "kind": "exact", "base": "org.freedesktop.portal.Desktop" }
+        ],
         "talk": [
           { "kind": "pid_id", "base": "org.freedesktop.StatusNotifierItem" }
         ]

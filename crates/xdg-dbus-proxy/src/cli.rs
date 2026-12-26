@@ -44,7 +44,7 @@ Proxy options (apply to the preceding ADDRESS PATH pair):
   --log-message-header=FIELD     Allow one D-Bus header field in message logs; repeatable
   --see=NAME                     Grant SEE access; use :* for unique names; repeatable
   --talk=NAME                    Grant TALK access; use :* for all unique names; repeatable
-  --start-service=NAME           Allow StartServiceByName for this exact well-known name; repeatable
+  --start-service=NAME           Allow this well-known name or NAME.* namespace to start; repeatable
   --own=NAME                     Grant OWN access; repeatable
   --call=NAME=RULE               Add a method-call rule; repeatable
   --broadcast=NAME=RULE          Add a broadcast-signal rule; repeatable
@@ -72,7 +72,7 @@ struct ProxyOptions {
     auth_identity: String,
     see: Vec<PolicyNameSelector>,
     talk: Vec<PolicyNameSelector>,
-    start_services: Vec<String>,
+    start_services: Vec<NamePattern>,
     own: Vec<NamePattern>,
     calls: Vec<MessageRule>,
     broadcasts: Vec<BroadcastRule>,
@@ -406,9 +406,7 @@ impl ProxyOptions {
                 .map_err(|error| format!("invalid TALK selector: {error:?}"))?;
         }
         for name in self.start_services {
-            policy
-                .add_start_service(name)
-                .map_err(|error| format!("invalid service activation name: {error:?}"))?;
+            policy.add_start_service(name);
         }
         for pattern in self.own {
             policy
@@ -687,10 +685,15 @@ fn parse_policy_selector(value: &str, option: &str) -> Result<PolicyNameSelector
         .map_err(|_| format!("{option} requires a valid D-Bus name pattern or :*"))
 }
 
-fn parse_start_service(value: &str, option: &str) -> Result<String, String> {
-    NamePattern::new(NamePatternKind::Exact, value)
-        .map(|pattern| pattern.base().to_owned())
-        .map_err(|_| format!("{option} requires an exact well-known D-Bus name"))
+fn parse_start_service(value: &str, option: &str) -> Result<NamePattern, String> {
+    let pattern = NamePattern::parse_cli(value)
+        .map_err(|_| format!("{option} requires a well-known D-Bus name or NAME.* namespace"))?;
+    if pattern.kind() == NamePatternKind::PidId {
+        return Err(format!(
+            "{option} requires a well-known D-Bus name or NAME.* namespace"
+        ));
+    }
+    Ok(pattern)
 }
 
 fn parse_call_rule(value: &str, option: &str) -> Result<MessageRule, String> {
@@ -770,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn start_service_options_accept_only_exact_well_known_names() {
+    fn start_service_options_accept_exact_and_namespace_patterns() {
         let request = Options::parse(
             [
                 "unix:path=/run/a",
@@ -778,6 +781,7 @@ mod tests {
                 "--filter",
                 "--start-service=org.freedesktop.portal.Desktop",
                 "--start-service=org.example.Helper",
+                "--start-service=org.example.Firefox.*",
             ]
             .map(OsString::from)
             .to_vec(),
@@ -786,7 +790,19 @@ mod tests {
         let Request::Start(options) = request else {
             panic!("expected proxy start request");
         };
-        assert_eq!(options.proxies[0].start_services.len(), 2);
+        assert_eq!(options.proxies[0].start_services.len(), 3);
+        assert_eq!(
+            options.proxies[0].start_services[0].kind(),
+            NamePatternKind::Exact
+        );
+        assert_eq!(
+            options.proxies[0].start_services[2].kind(),
+            NamePatternKind::Namespace
+        );
+        assert_eq!(
+            options.proxies[0].start_services[2].base(),
+            "org.example.Firefox"
+        );
         let plan = options.into_plan().unwrap();
         assert!(
             plan.proxies[0]
@@ -803,8 +819,18 @@ mod tests {
                 .policy
                 .allows_start_service("org.example.Other")
         );
+        assert!(
+            plan.proxies[0]
+                .policy
+                .allows_start_service("org.example.Firefox.profile_1")
+        );
+        assert!(
+            !plan.proxies[0]
+                .policy
+                .allows_start_service("org.example.Firefox2")
+        );
 
-        for name in ["", ":1.42", "org.example.*", "org"] {
+        for name in ["", ":1.42", "org", "org.example.Helper-*-*"] {
             assert!(
                 Options::parse(vec![
                     OsString::from("unix:path=/run/a"),
