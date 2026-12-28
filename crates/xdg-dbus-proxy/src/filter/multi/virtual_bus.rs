@@ -52,37 +52,22 @@ impl VirtualBusState {
         names: BTreeSet<(usize, String)>,
         context: &VirtualBusContext<'_>,
     ) -> Result<Vec<String>> {
-        let default_processor_index = context
-            .backend_names
-            .iter()
-            .position(|backend| backend == context.default_backend)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing default backend index"))?;
-        let owners = self
-            .virtual_view(context)?
-            .merged_owner_tracker()
-            .map_err(|_| Error::new(ErrorKind::InvalidData, "invalid virtual owner view"))?;
-        let processor = &context.processors[default_processor_index];
-        let visible_names = names
-            .into_iter()
-            .filter_map(|(backend_index, name)| {
-                context
-                    .backend_names
-                    .get(backend_index)
-                    .map(|backend| self.visible_name_for_backend(backend, &name).to_owned())
-            })
-            .collect::<BTreeSet<_>>();
-        Ok(processor.policy().filter_names_for_session(
-            visible_names.iter().map(String::as_str),
-            PolicyContext {
-                owners: &owners,
-                client_unique_name: processor.client_unique_name(),
-                client_host_process_id: processor.client_host_process_id(),
-                client_namespace_process_id: processor.client_namespace_process_id(),
-                router: None,
-                backend: None,
-            },
-            processor.session(),
-        ))
+        let mut visible_names = BTreeSet::new();
+        for (backend_index, visible_name) in names {
+            let Some(backend) = context.backend_names.get(backend_index) else {
+                continue;
+            };
+            let Some(processor) = context.processors.get(backend_index) else {
+                continue;
+            };
+            if processor
+                .policy()
+                .allows_activation_list(&visible_name, backend)
+            {
+                visible_names.insert(visible_name);
+            }
+        }
+        Ok(visible_names.into_iter().collect())
     }
 
     pub(super) fn rewrite_match_rule_for_backend(
@@ -124,10 +109,6 @@ impl VirtualBusState {
         let frame = Frame::parse(bytes, maximum_message_bytes).map_err(FrameTools::frame_error)?;
         self.rewrite_match_rule_for_backend(backend, frame)
             .map(Frame::into_bytes)
-    }
-
-    pub(super) fn visible_name_for_backend<'a>(&'a self, backend: &str, name: &'a str) -> &'a str {
-        self.router.visible_alias_for(backend, name).unwrap_or(name)
     }
 
     pub(super) fn rewrite_client_destination(
@@ -673,10 +654,21 @@ fn nonempty_owner(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use dbus_wire::{ByteOrder, Frame, MessageBuilder, MessageKind};
-    use proxy_policy::Router;
+    use std::{
+        collections::{BTreeSet, HashMap},
+        time::Duration,
+    };
 
-    use super::VirtualBusState;
+    use dbus_wire::{ByteOrder, Frame, MessageBuilder, MessageKind};
+    use proxy_policy::{
+        ActivationRule, AliasSpec, NamePattern, NamePatternKind, Policy, Router, SharedOwnerTracker,
+    };
+
+    use super::{VirtualBusContext, VirtualBusState};
+    use crate::{
+        filter::processor::{FilterProcessor, FilterProcessorOptions},
+        logging::LogHandle,
+    };
 
     fn virtual_bus() -> VirtualBusState {
         let router = Router::new(
@@ -725,5 +717,78 @@ mod tests {
             .expect("rewrite succeeds");
 
         assert!(rewritten.is_none());
+    }
+
+    #[test]
+    fn activatable_names_are_not_translated_twice_across_alias_chains() {
+        let source_a = "org.source.A";
+        let source_b = "org.source.B";
+        let visible_b = "org.visible.B";
+        let visible_c = "org.visible.C";
+        let router = Router::new(
+            [String::from("host")],
+            Some(String::from("host")),
+            Vec::new(),
+            Vec::new(),
+            vec![
+                AliasSpec::new("host", source_a, visible_b),
+                AliasSpec::new("host", source_b, visible_c),
+            ],
+        )
+        .expect("valid alias chain");
+        let translated_names = [source_a, source_b]
+            .into_iter()
+            .map(|name| {
+                router
+                    .visible_alias_for_unique_source("host", name)
+                    .unwrap_or(name)
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        let mut policy = Policy::new();
+        for name in [visible_b, visible_c] {
+            policy.add_activation_list(
+                ActivationRule::new(
+                    NamePattern::new(NamePatternKind::Exact, name).expect("valid name pattern"),
+                    None,
+                )
+                .expect("valid activation rule"),
+            );
+        }
+        let processor = FilterProcessor::new(FilterProcessorOptions {
+            backend: String::from("host"),
+            client_host_process_id: None,
+            client_namespace_process_id: None,
+            policy,
+            maximum_pending: 8,
+            reply_timeout: Duration::from_secs(1),
+            maximum_names: 8,
+            router: router.clone(),
+            dynamic_policy: None,
+            session_id: 0,
+            logger: LogHandle::disabled("test"),
+            owners: SharedOwnerTracker::new(8).expect("valid owner tracker"),
+        })
+        .expect("valid filter processor");
+        let processors = [processor];
+        let backend_names = [String::from("host")];
+        let mut virtual_management_calls = HashMap::new();
+        let context = VirtualBusContext {
+            processors: &processors,
+            backend_names: &backend_names,
+            default_backend: "host",
+            virtual_management_calls: &mut virtual_management_calls,
+        };
+        let state = VirtualBusState::new(router, 1, 8, 1024, 0).expect("virtual bus");
+        let names = translated_names
+            .into_iter()
+            .map(|name| (0, name))
+            .collect::<BTreeSet<_>>();
+
+        let filtered = state
+            .filter_activatable_names(names, &context)
+            .expect("valid activatable list");
+
+        assert_eq!(filtered, vec![visible_b.to_owned(), visible_c.to_owned()]);
     }
 }

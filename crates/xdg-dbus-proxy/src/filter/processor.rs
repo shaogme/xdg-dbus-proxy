@@ -1,4 +1,5 @@
 mod backend;
+mod client_calls;
 mod client_policy;
 mod owner_snapshot;
 mod state;
@@ -6,7 +7,8 @@ mod state;
 pub(crate) use state::FilterProcessorOptions;
 
 use backend::{BackendFrameContext, BackendFrameProcessor};
-use client_policy::{CallPolicyContext, ClientCallPolicy};
+use client_calls::{ClientCallProcessor, ClientCallState};
+use client_policy::ClientCallPolicy;
 use owner_snapshot::OwnerSnapshot;
 use state::{
     CallRouteContext, ClientCallKind, ExpiredReplies, FrameLogDirection, MatchChange,
@@ -14,7 +16,7 @@ use state::{
 };
 
 use crate::{
-    filter::shared::{BUS_ERROR_ACCESS_DENIED, BUS_ERROR_LIMITS_EXCEEDED, BUS_NAME, FrameTools},
+    filter::shared::FrameTools,
     logging::{FrameLogData, LogDecision, LogHandle, PolicyLogData, PolicyLogReason},
 };
 
@@ -27,19 +29,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dbus_wire::{Frame, Header, MatchRule, MessageKind};
+use dbus_wire::{Frame, Header, MessageKind};
 use proxy_policy::{
-    BusManagementCall, ManagementDecision, OwnerTracker, Policy, PolicyContext, Router,
-    SessionPolicyState, SharedOwnerLease, SharedOwnerTracker,
+    OwnerTracker, Policy, PolicyContext, Router, SessionPolicyState, SharedOwnerLease,
+    SharedOwnerTracker,
 };
-use proxy_runtime::{
-    DynamicPolicyClient, ExpectedDestination, ExpectedSender, ReplyExpectation, ReplyState,
-    ReplyStateError, SerialMapError,
-};
+use proxy_runtime::{DynamicPolicyClient, ReplyState};
 use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor, OutboundFrame};
 
-const BUS_ERROR_INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
-const BUS_ERROR_MATCH_RULE: &str = "org.freedesktop.DBus.Error.MatchRuleInvalid";
 pub(super) const BUS_ERROR_NAME_NOT_FOUND: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 
 pub(crate) struct FilterProcessor {
@@ -200,7 +197,11 @@ impl FilterProcessor {
         let rewritten =
             FrameTools::rewrite_management_arguments(frame, &member, rule.as_deref(), &self.router)
                 .map_err(|_| Error::new(ErrorKind::InvalidData, "invalid match compensation"))?;
-        self.forward_client_call(rewritten, Vec::new(), ClientCallKind::Ordinary)
+        self.client_call_processor().forward_client_call(
+            rewritten,
+            Vec::new(),
+            ClientCallKind::Ordinary,
+        )
     }
 
     pub(super) fn expire_reply_state(&mut self, now: Instant) -> ExpiredReplies {
@@ -246,7 +247,11 @@ impl FilterProcessor {
     ) -> Result<Vec<OutboundFrame>> {
         let header = frame.header();
         match header.kind() {
-            MessageKind::MethodCall => self.process_client_method_call(frame, descriptors).await,
+            MessageKind::MethodCall => {
+                self.client_call_processor()
+                    .process_client_method_call(frame, descriptors)
+                    .await
+            }
             MessageKind::Signal => {
                 let (signal_allowed, route) = {
                     let owners = self.owners.read();
@@ -358,365 +363,26 @@ impl FilterProcessor {
         }
     }
 
-    async fn process_client_method_call(
-        &mut self,
-        frame: Frame,
-        descriptors: Vec<OwnedFd>,
-    ) -> Result<Vec<OutboundFrame>> {
-        let header = frame.header();
-        let body = FrameTools::frame_body(&frame);
-        if FrameTools::is_bus_management_call(header) {
-            let first_string = FrameTools::decode_first_string(header, body);
-            let member = header.member().unwrap_or_default().to_owned();
-            let call =
-                BusManagementCall::new(member.clone(), header.signature(), first_string.clone());
-            let decision = {
-                let owners = self.owners.read();
-                let context = PolicyContext {
-                    owners: &owners,
-                    client_unique_name: self.client_unique_name.as_deref(),
-                    client_host_process_id: self.client_host_process_id,
-                    client_namespace_process_id: self.client_namespace_process_id,
-                    router: Some(&self.router),
-                    backend: Some(&self.backend),
-                };
-                self.policy
-                    .authorize_management_call(header, &call, &mut self.session, context)
-            };
-            let (log_decision, log_reason) = ClientCallPolicy::management_log_decision(&decision);
-            self.logger.policy_decision(PolicyLogData {
-                session_id: self.session_id,
-                direction: "client_to_backend",
-                decision: log_decision,
-                reason: log_reason,
-                backend: Some(&self.backend),
-            });
-            return match decision {
-                ManagementDecision::Forward { .. } => {
-                    let request_header = header.clone();
-                    let kind = match member.as_str() {
-                        "Hello" => ClientCallKind::Hello,
-                        "AddMatch" => {
-                            let source = first_string.as_deref().ok_or_else(|| {
-                                Error::new(ErrorKind::InvalidData, "missing match rule")
-                            })?;
-                            let rule = MatchRule::parse(source).map_err(|_| {
-                                Error::new(ErrorKind::InvalidData, "invalid match rule")
-                            })?;
-                            ClientCallKind::AddMatch(rule)
-                        }
-                        "RemoveMatch" => {
-                            let source = first_string.as_deref().ok_or_else(|| {
-                                Error::new(ErrorKind::InvalidData, "missing match rule")
-                            })?;
-                            let rule = MatchRule::parse(source).map_err(|_| {
-                                Error::new(ErrorKind::InvalidData, "invalid match rule")
-                            })?;
-                            ClientCallKind::RemoveMatch(rule)
-                        }
-                        "ListNames" => ClientCallKind::ListNames,
-                        "ListActivatableNames" => ClientCallKind::ListActivatableNames,
-                        _ => ClientCallKind::Ordinary,
-                    };
-                    let frame = match FrameTools::rewrite_management_arguments(
-                        frame,
-                        &member,
-                        first_string.as_deref(),
-                        &self.router,
-                    ) {
-                        Ok(frame) => frame,
-                        Err(()) => {
-                            self.logger.policy_decision(PolicyLogData {
-                                session_id: self.session_id,
-                                direction: "client_to_backend",
-                                decision: LogDecision::Synthetic,
-                                reason: PolicyLogReason::NoRoute,
-                                backend: Some(&self.backend),
-                            });
-                            return FrameTools::synthetic_error(
-                                &request_header,
-                                BUS_ERROR_ACCESS_DENIED,
-                                "The proxy policy denied this request.",
-                                FrameDestination::Client,
-                                self.allocate_client_serial()?,
-                            );
-                        }
-                    };
-                    let is_add_match = matches!(&kind, ClientCallKind::AddMatch(_));
-                    let is_remove_match = matches!(&kind, ClientCallKind::RemoveMatch(_));
-                    if is_add_match || is_remove_match {
-                        if is_add_match && !self.session.reserve_subscription() {
-                            let configured = self.session.subscription_limit();
-                            self.logger.resource_limit_reached(
-                                self.session_id,
-                                "match_rules_per_session",
-                                configured,
-                                configured.saturating_add(1),
-                            );
-                            return FrameTools::synthetic_error(
-                                &request_header,
-                                BUS_ERROR_LIMITS_EXCEEDED,
-                                "The session match-rule limit was reached.",
-                                FrameDestination::Client,
-                                self.allocate_client_serial()?,
-                            );
-                        }
-                        let no_reply = request_header.flags() & 1 != 0;
-                        let no_reply_change = no_reply.then(|| kind.clone());
-                        match self.forward_client_call(frame, descriptors, kind) {
-                            Ok(outputs) => {
-                                if let Some(change) = no_reply_change {
-                                    match change {
-                                        ClientCallKind::AddMatch(rule) => {
-                                            self.session.cancel_subscription_reservation();
-                                            if !self.session.register_subscription(rule) {
-                                                return Err(Error::new(
-                                                    ErrorKind::OutOfMemory,
-                                                    "session match-rule limit exceeded",
-                                                ));
-                                            }
-                                        }
-                                        ClientCallKind::RemoveMatch(rule) => {
-                                            self.session.remove_subscription(&rule);
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                Ok(outputs)
-                            }
-                            Err(error) => {
-                                if is_add_match {
-                                    self.session.cancel_subscription_reservation();
-                                }
-                                Err(error)
-                            }
-                        }
-                    } else {
-                        self.forward_client_call(frame, descriptors, kind)
-                    }
-                }
-                ManagementDecision::SyntheticNameHasNoOwner => FrameTools::synthetic_boolean_reply(
-                    header,
-                    false,
-                    self.allocate_client_serial()?,
-                ),
-                ManagementDecision::SyntheticNameNotFound => FrameTools::synthetic_error(
-                    header,
-                    BUS_ERROR_NAME_NOT_FOUND,
-                    "The requested name is not visible.",
-                    FrameDestination::Client,
-                    self.allocate_client_serial()?,
-                ),
-                ManagementDecision::InvalidRequest => FrameTools::synthetic_error(
-                    header,
-                    BUS_ERROR_INVALID_ARGS,
-                    "The D-Bus management request is invalid.",
-                    FrameDestination::Client,
-                    self.allocate_client_serial()?,
-                ),
-                ManagementDecision::InvalidMatchRule => FrameTools::synthetic_error(
-                    header,
-                    BUS_ERROR_MATCH_RULE,
-                    "The D-Bus match rule is invalid.",
-                    FrameDestination::Client,
-                    self.allocate_client_serial()?,
-                ),
-                ManagementDecision::Deny => FrameTools::synthetic_error(
-                    header,
-                    BUS_ERROR_ACCESS_DENIED,
-                    "The proxy policy denied this request.",
-                    FrameDestination::Client,
-                    self.allocate_client_serial()?,
-                ),
-            };
-        }
-        let destination = header.destination().unwrap_or(BUS_NAME);
-        let call_route = {
-            let owners = self.owners.read();
-            let route = if header.destination().is_none() {
-                self.router.route(None)
-            } else {
-                ClientCallPolicy::route_destination(&self.router, destination, &owners)
-            };
-            let context = self.context(&owners);
-            let policy_names = route
-                .as_ref()
-                .map(|target| {
-                    ClientCallPolicy::policy_names_for_destination(
-                        &self.router,
-                        &target.backend,
-                        destination,
-                        &owners,
-                    )
-                })
-                .unwrap_or_else(|_| vec![destination.to_owned()]);
-            let broad_access = self.policy.has_broad_talk_access(destination, context);
-            let matching_rules = if broad_access {
-                Vec::new()
-            } else {
-                policy_names
-                    .into_iter()
-                    .filter(|name| !Header::is_valid_unique_name(name))
-                    .flat_map(|name| {
-                        self.policy
-                            .matching_call_rules_with_body(&name, header, body, context)
-                            .into_iter()
-                            .map(move |rule| (name.clone(), rule.clone()))
-                    })
-                    .collect()
-            };
-            CallRouteContext {
-                route,
-                broad_access,
-                matching_rules,
-            }
-        };
-        let decision = ClientCallPolicy::evaluate(CallPolicyContext {
+    fn client_call_processor(&mut self) -> ClientCallProcessor<'_> {
+        ClientCallProcessor::new(ClientCallState {
             backend: &self.backend,
+            policy: &self.policy,
+            router: &self.router,
+            owners: &self.owners,
+            session: &mut self.session,
+            client_unique_name: &self.client_unique_name,
+            client_host_process_id: self.client_host_process_id,
+            client_namespace_process_id: self.client_namespace_process_id,
+            client_replies: &mut self.client_replies,
+            backend_replies: &mut self.backend_replies,
+            pending_client_calls: &mut self.pending_client_calls,
             dynamic_policy: self.dynamic_policy.as_ref(),
+            maximum_pending: self.maximum_pending,
+            reply_timeout: self.reply_timeout,
+            owner_snapshot: &mut self.owner_snapshot,
             logger: &self.logger,
             session_id: self.session_id,
-            header,
-            body,
-            route: call_route.route,
-            broad_access: call_route.broad_access,
-            matching_rules: call_route.matching_rules,
         })
-        .await;
-        if let Some(synthetic) = decision.synthetic {
-            return FrameTools::synthetic_method_reply(
-                header,
-                &synthetic.signature,
-                synthetic.body,
-                self.allocate_client_serial()?,
-            );
-        }
-        let Some(route) = decision.route else {
-            return FrameTools::synthetic_error(
-                header,
-                BUS_ERROR_ACCESS_DENIED,
-                "The proxy policy denied this request.",
-                FrameDestination::Client,
-                self.allocate_client_serial()?,
-            );
-        };
-        if !decision.permitted {
-            return FrameTools::synthetic_error(
-                header,
-                BUS_ERROR_ACCESS_DENIED,
-                "The proxy policy denied this request.",
-                FrameDestination::Client,
-                self.allocate_client_serial()?,
-            );
-        }
-        let frame = if route.destination.as_deref() != Some(destination) {
-            frame
-                .rewrite_destination(route.destination)
-                .map_err(FrameTools::frame_rewrite_error)?
-        } else {
-            frame
-        };
-        self.forward_client_call(frame, descriptors, ClientCallKind::Ordinary)
-    }
-
-    fn forward_client_call(
-        &mut self,
-        frame: Frame,
-        descriptors: Vec<OwnedFd>,
-        kind: ClientCallKind,
-    ) -> Result<Vec<OutboundFrame>> {
-        let header = frame.header();
-        let mapped_serial = if header.flags() & 1 != 0 {
-            self.allocate_backend_serial()?
-        } else {
-            let request_header = header.clone();
-            let expected_sender = header.destination().unwrap_or(BUS_NAME).to_owned();
-            let (expected_owner, reply_sender_alias) = {
-                let owners = self.owners.read();
-                (
-                    owners.owner_of(&expected_sender).map(str::to_owned),
-                    self.router
-                        .visible_alias_for(&self.backend, &expected_sender)
-                        .map(str::to_owned),
-                )
-            };
-            let expected_destination = if matches!(&kind, ClientCallKind::Hello) {
-                ExpectedDestination::Any
-            } else {
-                ExpectedDestination::Exact(self.client_unique_name.clone())
-            };
-            let deadline = Instant::now()
-                .checked_add(self.reply_timeout)
-                .ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::InvalidInput,
-                        "D-Bus reply deadline is out of range",
-                    )
-                })?;
-            let mapped = match self.client_replies.register_call_with_deadline(
-                header.serial(),
-                ReplyExpectation::method_call(
-                    self.backend.clone(),
-                    ExpectedSender::OwnerOf {
-                        name: expected_sender,
-                        owner: expected_owner,
-                    },
-                    expected_destination,
-                    reply_sender_alias,
-                ),
-                deadline,
-            ) {
-                Ok(mapped) => mapped,
-                Err(ReplyStateError::SerialMap(
-                    SerialMapError::AtCapacity | SerialMapError::Exhausted,
-                )) => {
-                    if self.client_replies.pending_len() >= self.maximum_pending {
-                        self.logger.resource_limit_reached(
-                            self.session_id,
-                            "pending_replies_per_session",
-                            self.maximum_pending,
-                            self.client_replies.pending_len().saturating_add(1),
-                        );
-                    }
-                    if matches!(&kind, ClientCallKind::AddMatch(_)) {
-                        self.session.cancel_subscription_reservation();
-                    }
-                    return FrameTools::synthetic_error(
-                        &request_header,
-                        BUS_ERROR_LIMITS_EXCEEDED,
-                        "The session pending-reply limit was reached.",
-                        FrameDestination::Client,
-                        self.allocate_client_serial()?,
-                    );
-                }
-                Err(_) => {
-                    return Err(Error::new(
-                        ErrorKind::OutOfMemory,
-                        "cannot register pending D-Bus reply",
-                    ));
-                }
-            };
-            if matches!(&kind, ClientCallKind::Hello) {
-                self.owner_snapshot.set_deadline(deadline);
-            }
-            self.pending_client_calls.insert(
-                mapped,
-                PendingClientCall {
-                    kind,
-                    backend: self.backend.clone(),
-                    request_serial: header.serial(),
-                },
-            );
-            mapped
-        };
-        let rewritten = frame
-            .rewrite_serial(mapped_serial)
-            .map_err(FrameTools::frame_rewrite_error)?;
-        Ok(vec![OutboundFrame::new(
-            FrameDestination::Backend,
-            rewritten.into_bytes(),
-            descriptors,
-        )])
     }
 
     fn process_backend_frame(
@@ -755,12 +421,6 @@ impl FilterProcessor {
 
     fn allocate_backend_serial(&mut self) -> Result<u32> {
         self.client_replies
-            .allocate_transient_serial()
-            .map_err(|_| Error::new(ErrorKind::OutOfMemory, "D-Bus serial space is exhausted"))
-    }
-
-    fn allocate_client_serial(&mut self) -> Result<u32> {
-        self.backend_replies
             .allocate_transient_serial()
             .map_err(|_| Error::new(ErrorKind::OutOfMemory, "D-Bus serial space is exhausted"))
     }
@@ -835,26 +495,84 @@ mod tests {
     #[path = "test_helpers.rs"]
     mod helpers;
 
-    use std::{os::fd::OwnedFd, time::Duration};
-
-    use crate::logging::LogHandle;
-    use dbus_wire::{BodyValue, ByteOrder, Frame, MatchRule, MessageBuilder, MessageKind};
-    use proxy_policy::{
-        AccessLevel, AliasSpec, BroadcastRule, BusManagementCall, ClientDestinationSelector,
-        InboundRule, ManagementDecision, MessageRule, NameOwnerChange, NamePattern,
-        NamePatternKind, PathPattern, PathPatternKind, Policy, PolicyContext, PolicyNameSelector,
-        RouteRule, Router, SharedOwnerTracker,
+    use std::{
+        env,
+        ffi::c_char,
+        fs::remove_file,
+        mem::{size_of, zeroed},
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::ffi::OsStrExt,
+        },
+        path::Path,
+        process,
+        ptr::null_mut,
+        thread,
+        time::{Duration, SystemTime, UNIX_EPOCH},
     };
+
+    use dbus_wire::{BodyValue, ByteOrder, Frame, MatchRule, MessageBuilder, MessageKind};
+    use libc::{
+        AF_UNIX, SOCK_CLOEXEC, SOCK_SEQPACKET, accept, bind, listen, recv, sa_family_t, send,
+        sockaddr_un, socket, socklen_t,
+    };
+    use proxy_policy::{
+        AccessLevel, ActivationRule, AliasSpec, BroadcastRule, BusManagementCall,
+        ClientDestinationSelector, InboundRule, ManagementDecision, MessageRule, NameOwnerChange,
+        NamePattern, NamePatternKind, PathPattern, PathPatternKind, Policy, PolicyContext,
+        PolicyNameSelector, RouteRule, Router, SharedOwnerTracker,
+    };
+    use proxy_runtime::DynamicPolicyConfig;
     use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor};
 
+    use crate::{
+        filter::shared::{BUS_ERROR_ACCESS_DENIED, BUS_ERROR_LIMITS_EXCEEDED, BUS_NAME},
+        logging::LogHandle,
+    };
     use tokio::time::sleep;
 
-    use super::{
-        BUS_ERROR_ACCESS_DENIED, BUS_ERROR_LIMITS_EXCEEDED, BUS_NAME, FilterProcessor,
-        FilterProcessorOptions, FrameTools,
-    };
+    use super::{FilterProcessor, FilterProcessorOptions, FrameTools};
 
     use self::helpers::ProcessorTestHelpers as Helpers;
+
+    #[cfg(target_os = "linux")]
+    fn bind_dynamic_policy_listener(path: &Path) -> OwnedFd {
+        let descriptor = unsafe { socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0) };
+        assert!(descriptor >= 0);
+        let listener = unsafe { OwnedFd::from_raw_fd(descriptor) };
+        let path_bytes = path.as_os_str().as_bytes();
+        let mut address = unsafe { zeroed::<sockaddr_un>() };
+        address.sun_family = AF_UNIX as sa_family_t;
+        for (target, source) in address.sun_path.iter_mut().zip(path_bytes.iter().copied()) {
+            *target = source as c_char;
+        }
+        let address_len = (size_of::<sa_family_t>() + path_bytes.len() + 1) as socklen_t;
+        let result = unsafe {
+            bind(
+                listener.as_raw_fd(),
+                (&address as *const sockaddr_un).cast(),
+                address_len,
+            )
+        };
+        assert_eq!(result, 0);
+        assert_eq!(unsafe { listen(listener.as_raw_fd(), 1) }, 0);
+        listener
+    }
+
+    #[cfg(target_os = "linux")]
+    fn dynamic_policy_allow_response(request: &[u8], destination: &str) -> Vec<u8> {
+        let request_id = u64::from_le_bytes(request[6..14].try_into().unwrap());
+        let serial = u32::from_le_bytes(request[16..20].try_into().unwrap());
+        let mut response = Vec::new();
+        response.extend_from_slice(b"XDP1");
+        response.extend_from_slice(&[1, 2]);
+        response.extend_from_slice(&request_id.to_le_bytes());
+        response.extend_from_slice(&serial.to_le_bytes());
+        response.extend_from_slice(&(destination.len() as u16).to_le_bytes());
+        response.extend_from_slice(destination.as_bytes());
+        response.push(1);
+        response
+    }
 
     #[tokio::test]
     async fn owner_snapshot_reuses_the_deadline_started_by_hello() {
@@ -1147,6 +865,13 @@ mod tests {
                 NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
             )
             .unwrap();
+        policy.add_activation_start(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+                None,
+            )
+            .unwrap(),
+        );
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_host_process_id: None,
             client_namespace_process_id: None,
@@ -1426,6 +1151,13 @@ mod tests {
             )
             .unwrap(),
         );
+        policy.add_activation_start(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+                None,
+            )
+            .unwrap(),
+        );
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_host_process_id: None,
             client_namespace_process_id: None,
@@ -1472,6 +1204,260 @@ mod tests {
             .unwrap();
         assert_eq!(allowed.len(), 1);
         assert_eq!(allowed[0].destination(), FrameDestination::Backend);
+    }
+
+    #[tokio::test]
+    async fn implicit_activation_requires_start_and_call_policy_and_a_complete_snapshot() {
+        let name = "org.example.Service";
+        let call_policy = || {
+            let mut policy = Policy::new();
+            policy.add_call_rule(
+                MessageRule::new(
+                    NamePattern::new(NamePatternKind::Exact, name).unwrap(),
+                    None,
+                    Some(String::from("org.example.Service")),
+                    Some(String::from("Ping")),
+                )
+                .unwrap(),
+            );
+            policy
+        };
+        let with_start = || {
+            let mut policy = call_policy();
+            policy.add_activation_start(
+                ActivationRule::new(
+                    NamePattern::new(NamePatternKind::Exact, name).unwrap(),
+                    None,
+                )
+                .unwrap(),
+            );
+            policy
+        };
+        let build_processor = |policy, owners| {
+            FilterProcessor::new(FilterProcessorOptions {
+                client_host_process_id: None,
+                client_namespace_process_id: None,
+                backend: String::from("backend"),
+                policy,
+                maximum_pending: 8,
+                reply_timeout: Duration::from_secs(30),
+                maximum_names: 32,
+                router: Helpers::default_router(),
+                dynamic_policy: None,
+                session_id: 0,
+                logger: LogHandle::disabled("test"),
+                owners,
+            })
+            .unwrap()
+        };
+        let complete_empty_snapshot = |owners: &SharedOwnerTracker| {
+            owners.begin_snapshot().unwrap();
+            owners.apply_snapshot([]).unwrap();
+            owners.finish_snapshot(true);
+        };
+
+        let owners = SharedOwnerTracker::new(32).unwrap();
+        let mut permitted = build_processor(with_start(), owners.clone());
+        complete_empty_snapshot(&owners);
+        let forwarded = permitted
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(Helpers::message_call(201, name, "Ping"), 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forwarded[0].destination(), FrameDestination::Backend);
+
+        let owners = SharedOwnerTracker::new(32).unwrap();
+        let mut start_only_policy = Policy::new();
+        start_only_policy.add_activation_start(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, name).unwrap(),
+                None,
+            )
+            .unwrap(),
+        );
+        let mut start_only = build_processor(start_only_policy, owners.clone());
+        complete_empty_snapshot(&owners);
+        let denied = start_only
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(Helpers::message_call(202, name, "Ping"), 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied[0].destination(), FrameDestination::Client);
+
+        let owners = SharedOwnerTracker::new(32).unwrap();
+        let mut running = build_processor(call_policy(), owners.clone());
+        owners.begin_snapshot().unwrap();
+        owners
+            .apply_snapshot([(String::from(name), String::from(":1.80"))])
+            .unwrap();
+        owners.finish_snapshot(true);
+        let forwarded = running
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(Helpers::message_call(203, name, "Ping"), 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forwarded[0].destination(), FrameDestination::Backend);
+
+        let owners = SharedOwnerTracker::new(32).unwrap();
+        let mut incomplete = build_processor(with_start(), owners.clone());
+        owners.begin_snapshot().unwrap();
+        let denied = incomplete
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(Helpers::message_call(204, name, "Ping"), 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied[0].destination(), FrameDestination::Client);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn owner_loss_during_dynamic_policy_wait_denies_implicit_activation() {
+        let name = "org.example.Service";
+        let owners = SharedOwnerTracker::new(32).unwrap();
+        let unique_suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let socket_path = env::temp_dir().join(format!(
+            "xdp-dynamic-owner-race-{}-{unique_suffix}.sock",
+            process::id()
+        ));
+        let listener = bind_dynamic_policy_listener(&socket_path);
+        let server_owners = owners.clone();
+        let server = thread::spawn(move || {
+            let connection = unsafe { accept(listener.as_raw_fd(), null_mut(), null_mut()) };
+            assert!(connection >= 0);
+            let connection = unsafe { OwnedFd::from_raw_fd(connection) };
+            let mut request = vec![0; 4096];
+            let length = unsafe {
+                recv(
+                    connection.as_raw_fd(),
+                    request.as_mut_ptr().cast(),
+                    request.len(),
+                    0,
+                )
+            };
+            assert!(length > 0);
+            request.truncate(length as usize);
+            server_owners
+                .observe_change(NameOwnerChange::new(
+                    name,
+                    Some(String::from(":1.77")),
+                    None,
+                ))
+                .unwrap();
+            let response = dynamic_policy_allow_response(&request, name);
+            let sent = unsafe {
+                send(
+                    connection.as_raw_fd(),
+                    response.as_ptr().cast(),
+                    response.len(),
+                    0,
+                )
+            };
+            assert_eq!(sent as usize, response.len());
+        });
+        let mut policy = Policy::new();
+        policy.add_call_rule(
+            MessageRule::new(
+                NamePattern::new(NamePatternKind::Exact, name).unwrap(),
+                None,
+                Some(String::from("org.example.Service")),
+                Some(String::from("Ping")),
+            )
+            .unwrap(),
+        );
+        let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_host_process_id: None,
+            client_namespace_process_id: None,
+            backend: String::from("backend"),
+            policy,
+            maximum_pending: 8,
+            reply_timeout: Duration::from_secs(2),
+            maximum_names: 32,
+            router: Helpers::default_router(),
+            dynamic_policy: Some(
+                DynamicPolicyConfig::new(socket_path.clone(), None, Duration::from_secs(2), 4096)
+                    .unwrap(),
+            ),
+            session_id: 0,
+            logger: LogHandle::disabled("test"),
+            owners: owners.clone(),
+        })
+        .unwrap();
+        owners.begin_snapshot().unwrap();
+        owners
+            .apply_snapshot([(String::from(name), String::from(":1.77"))])
+            .unwrap();
+        owners.finish_snapshot(true);
+
+        let output = processor
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(Helpers::message_call(206, name, "Ping"), 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+
+        server.join().unwrap();
+        remove_file(socket_path).unwrap();
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].destination(), FrameDestination::Client);
+        let denied = Frame::parse(output[0].bytes().to_vec(), 1024).unwrap();
+        assert_eq!(denied.header().kind(), MessageKind::Error);
+        assert_eq!(denied.header().error_name(), Some(BUS_ERROR_ACCESS_DENIED));
+    }
+
+    #[tokio::test]
+    async fn unique_destination_skips_activation_policy() {
+        let owners = SharedOwnerTracker::new(32).unwrap();
+        let mut policy = Policy::new();
+        policy
+            .add_access(AccessLevel::Talk, PolicyNameSelector::Unique)
+            .unwrap();
+        let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_host_process_id: None,
+            client_namespace_process_id: None,
+            backend: String::from("backend"),
+            policy,
+            maximum_pending: 8,
+            reply_timeout: Duration::from_secs(30),
+            maximum_names: 32,
+            router: Helpers::default_router(),
+            dynamic_policy: None,
+            session_id: 0,
+            logger: LogHandle::disabled("test"),
+            owners: owners.clone(),
+        })
+        .unwrap();
+        owners.begin_snapshot().unwrap();
+        owners
+            .apply_snapshot([(String::from(":1.80"), String::from(":1.80"))])
+            .unwrap();
+        owners.finish_snapshot(true);
+
+        let forwarded = processor
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(Helpers::message_call(205, ":1.80", "Ping"), 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forwarded[0].destination(), FrameDestination::Backend);
     }
 
     #[tokio::test]
@@ -2556,6 +2542,13 @@ mod tests {
                 NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
             )
             .unwrap();
+        policy.add_activation_start(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
+                None,
+            )
+            .unwrap(),
+        );
         let router = Router::new(
             [String::from("backend")],
             Some(String::from("backend")),
@@ -2759,8 +2752,12 @@ mod tests {
         policy
             .add_own(NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap())
             .unwrap();
-        policy.add_start_service(
-            NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
+        policy.add_activation_start(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap(),
+                None,
+            )
+            .unwrap(),
         );
         let router = Router::new(
             [String::from("backend")],

@@ -113,7 +113,10 @@ class RealBusTests(E2ECase):
                 mode="filter",
                 aliases=alias,
                 policy={
-                    "start_services": [{"kind": "exact", "base": visible_name}],
+                    "activation": {
+                        "start": [{"kind": "exact", "base": visible_name}],
+                        "list": [{"kind": "exact", "base": visible_name}],
+                    },
                     "calls": [
                         {
                             "name": {"kind": "exact", "base": visible_name},
@@ -129,6 +132,27 @@ class RealBusTests(E2ECase):
         async def exercise():
             talk_bus = await connect_bus(talk_proxy)
             try:
+                activatable = await timed_call(
+                    talk_bus,
+                    Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="ListActivatableNames",
+                    ),
+                )
+                self.assertEqual(expect_method_return(activatable, "as"), [[]])
+                implicit = await timed_call(
+                    talk_bus,
+                    Message(
+                        destination=visible_name,
+                        path="/org/example/Activation",
+                        interface="org.example.Activation1",
+                        member="Identify",
+                    ),
+                )
+                self.assertEqual(implicit.message_type, MessageType.ERROR)
+                self.assertEqual(implicit.error_name, "org.freedesktop.DBus.Error.AccessDenied")
                 denied = await timed_call(
                     talk_bus,
                     Message(
@@ -147,6 +171,28 @@ class RealBusTests(E2ECase):
 
             bus = await connect_bus(activation_proxy)
             try:
+                activatable = await timed_call(
+                    bus,
+                    Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="ListActivatableNames",
+                    ),
+                )
+                self.assertEqual(
+                    expect_method_return(activatable, "as"), [[visible_name]]
+                )
+                implicitly_started = await timed_call(
+                    bus,
+                    Message(
+                        destination=visible_name,
+                        path="/org/example/Activation",
+                        interface="org.example.Activation1",
+                        member="Identify",
+                    ),
+                )
+                self.assertEqual(expect_method_return(implicitly_started, "s"), ["activated"])
                 started = await timed_call(
                     bus,
                     Message(
@@ -158,7 +204,7 @@ class RealBusTests(E2ECase):
                         body=[visible_name, 0],
                     ),
                 )
-                self.assertEqual(expect_method_return(started, "u"), [1])
+                self.assertIn(expect_method_return(started, "u"), ([1], [2]))
                 identified = await timed_call(
                     bus,
                     Message(

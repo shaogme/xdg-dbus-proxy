@@ -2,11 +2,14 @@ use std::time::Instant;
 
 use dbus_wire::Header;
 use proxy_policy::{
-    ManagementDecision, MessageRule, OwnerTracker, RouteError, RouteTarget, Router,
+    ManagementDecision, MessageRule, OwnerTracker, Policy, RouteError, RouteTarget, Router,
 };
 use proxy_runtime::{DynamicCall, DynamicDecision, DynamicPolicyClient, DynamicPolicyError};
 
-use crate::logging::{LogDecision, LogHandle, PolicyLogData, PolicyLogReason};
+use crate::{
+    filter::shared::BUS_NAME,
+    logging::{LogDecision, LogHandle, PolicyLogData, PolicyLogReason},
+};
 
 pub(super) struct CallPolicyContext<'a> {
     pub(super) backend: &'a str,
@@ -16,6 +19,7 @@ pub(super) struct CallPolicyContext<'a> {
     pub(super) header: &'a Header,
     pub(super) body: &'a [u8],
     pub(super) route: Result<RouteTarget, RouteError>,
+    pub(super) activation_allowed: bool,
     pub(super) broad_access: bool,
     pub(super) matching_rules: Vec<(String, MessageRule)>,
 }
@@ -34,6 +38,38 @@ pub(super) struct CallPolicyDecision {
 pub(super) struct ClientCallPolicy;
 
 impl ClientCallPolicy {
+    pub(super) fn activation_allowed(
+        policy: &Policy,
+        owners: &OwnerTracker,
+        destination: Option<&str>,
+        route: &Result<RouteTarget, RouteError>,
+    ) -> bool {
+        match (destination, route.as_ref()) {
+            (Some(name), Ok(target)) => {
+                Self::activation_allowed_for_target(policy, owners, Some(name), target)
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn activation_allowed_for_target(
+        policy: &Policy,
+        owners: &OwnerTracker,
+        destination: Option<&str>,
+        target: &RouteTarget,
+    ) -> bool {
+        let Some(name) = destination.filter(|name| Header::is_valid_well_known_name(name)) else {
+            return true;
+        };
+        if name == BUS_NAME {
+            return true;
+        }
+        let source_name = target.destination.as_deref().unwrap_or(name);
+        owners.snapshot_complete()
+            && (owners.owner_of(source_name).is_some()
+                || policy.allows_activation_start(name, &target.backend))
+    }
+
     pub(super) fn route_destination(
         router: &Router,
         destination: &str,
@@ -101,6 +137,20 @@ impl ClientCallPolicy {
             }
         };
         let requested_backend = Some(route.backend.as_str());
+        if !context.activation_allowed {
+            context.logger.policy_decision(PolicyLogData {
+                session_id: context.session_id,
+                direction: "client_to_backend",
+                decision: LogDecision::Deny,
+                reason: PolicyLogReason::ActivationPolicy,
+                backend: requested_backend,
+            });
+            return CallPolicyDecision {
+                route: Some(route),
+                permitted: false,
+                synthetic: None,
+            };
+        }
         let mut reason = if context.broad_access {
             PolicyLogReason::BroadTalkAccess
         } else if context.matching_rules.is_empty() {
@@ -239,5 +289,70 @@ impl ClientCallPolicy {
             DynamicPolicyError::InvalidSyntheticReply => "invalid_synthetic_reply",
             DynamicPolicyError::UnsupportedPlatform => "unsupported_platform",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proxy_policy::{NameOwnerChange, OwnerTracker, Policy, RouteTarget};
+
+    use super::ClientCallPolicy;
+    use crate::filter::shared::BUS_NAME;
+
+    #[test]
+    fn running_service_requires_start_if_its_owner_disappears() {
+        let visible_name = "org.example.Visible";
+        let source_name = "org.example.Source";
+        let mut owners = OwnerTracker::new(8).unwrap();
+        owners
+            .observe_change(NameOwnerChange::new(
+                source_name,
+                None,
+                Some(String::from(":1.10")),
+            ))
+            .unwrap();
+        let policy = Policy::new();
+        let route = RouteTarget {
+            backend: String::from("backend"),
+            destination: Some(String::from(source_name)),
+        };
+
+        assert!(ClientCallPolicy::activation_allowed_for_target(
+            &policy,
+            &owners,
+            Some(visible_name),
+            &route,
+        ));
+        owners
+            .observe_change(NameOwnerChange::new(
+                source_name,
+                Some(String::from(":1.10")),
+                None,
+            ))
+            .unwrap();
+
+        assert!(!ClientCallPolicy::activation_allowed_for_target(
+            &policy,
+            &owners,
+            Some(visible_name),
+            &route,
+        ));
+    }
+
+    #[test]
+    fn reserved_bus_name_is_running_even_without_snapshot_owner() {
+        let mut owners = OwnerTracker::new(8).unwrap();
+        owners.begin_snapshot().unwrap();
+        let route = RouteTarget {
+            backend: String::from("backend"),
+            destination: Some(String::from(BUS_NAME)),
+        };
+
+        assert!(ClientCallPolicy::activation_allowed_for_target(
+            &Policy::new(),
+            &owners,
+            Some(BUS_NAME),
+            &route,
+        ));
     }
 }

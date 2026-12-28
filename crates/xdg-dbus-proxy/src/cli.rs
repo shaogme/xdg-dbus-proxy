@@ -13,7 +13,7 @@ use std::{
 
 use libc::{F_DUPFD_CLOEXEC, fcntl};
 use proxy_policy::{
-    AccessLevel, BroadcastRule, MessageRule, NamePattern, NamePatternKind, Policy,
+    AccessLevel, ActivationRule, BroadcastRule, MessageRule, NamePattern, NamePatternKind, Policy,
     PolicyNameSelector, Router,
 };
 
@@ -44,7 +44,8 @@ Proxy options (apply to the preceding ADDRESS PATH pair):
   --log-message-header=FIELD     Allow one D-Bus header field in message logs; repeatable
   --see=NAME                     Grant SEE access; use :* for unique names; repeatable
   --talk=NAME                    Grant TALK access; use :* for all unique names; repeatable
-  --start-service=NAME           Allow this well-known name or NAME.* namespace to start; repeatable
+  --activation-start=NAME        Allow explicit and implicit activation for NAME or NAME.*; repeatable
+  --activation-list=NAME         Show NAME or NAME.* in ListActivatableNames; repeatable
   --own=NAME                     Grant OWN access; repeatable
   --call=NAME=RULE               Add a method-call rule; repeatable
   --broadcast=NAME=RULE          Add a broadcast-signal rule; repeatable
@@ -72,7 +73,8 @@ struct ProxyOptions {
     auth_identity: String,
     see: Vec<PolicyNameSelector>,
     talk: Vec<PolicyNameSelector>,
-    start_services: Vec<NamePattern>,
+    activation_start: Vec<ActivationRule>,
+    activation_list: Vec<ActivationRule>,
     own: Vec<NamePattern>,
     calls: Vec<MessageRule>,
     broadcasts: Vec<BroadcastRule>,
@@ -164,6 +166,9 @@ impl Options {
                 continue;
             }
             if let Some(text) = argument.to_str() {
+                if text == "--start-service" || text.starts_with("--start-service=") {
+                    return Err(legacy_start_service_error());
+                }
                 if state.global_options_open && text == "--help" {
                     return Ok(Request::Help);
                 }
@@ -278,7 +283,8 @@ impl ParseState {
                 auth_identity: String::from("proxy"),
                 see: Vec::new(),
                 talk: Vec::new(),
-                start_services: Vec::new(),
+                activation_start: Vec::new(),
+                activation_list: Vec::new(),
                 own: Vec::new(),
                 calls: Vec::new(),
                 broadcasts: Vec::new(),
@@ -336,6 +342,9 @@ impl ParseState {
                         .to_owned(),
                 );
             }
+            value if value.starts_with("--start-service=") => {
+                return Err(legacy_start_service_error());
+            }
             "--remove-stale-socket" => proxy.remove_stale_socket = true,
             value if value.starts_with("--see=") => {
                 proxy.see.push(parse_policy_selector(&value[6..], "--see")?)
@@ -343,9 +352,12 @@ impl ParseState {
             value if value.starts_with("--talk=") => proxy
                 .talk
                 .push(parse_policy_selector(&value[7..], "--talk")?),
-            value if value.starts_with("--start-service=") => proxy
-                .start_services
-                .push(parse_start_service(&value[16..], "--start-service")?),
+            value if value.starts_with("--activation-start=") => proxy
+                .activation_start
+                .push(parse_activation_rule(&value[19..], "--activation-start")?),
+            value if value.starts_with("--activation-list=") => proxy
+                .activation_list
+                .push(parse_activation_rule(&value[18..], "--activation-list")?),
             value if value.starts_with("--own=") => {
                 proxy.own.push(parse_name(&value[6..], "--own")?)
             }
@@ -405,8 +417,11 @@ impl ProxyOptions {
                 .add_access(AccessLevel::Talk, pattern)
                 .map_err(|error| format!("invalid TALK selector: {error:?}"))?;
         }
-        for name in self.start_services {
-            policy.add_start_service(name);
+        for rule in self.activation_start {
+            policy.add_activation_start(rule);
+        }
+        for rule in self.activation_list {
+            policy.add_activation_list(rule);
         }
         for pattern in self.own {
             policy
@@ -596,6 +611,8 @@ fn is_proxy_option(text: &str) -> bool {
         "--log-message-header=",
         "--see=",
         "--talk=",
+        "--activation-start=",
+        "--activation-list=",
         "--start-service=",
         "--own=",
         "--call=",
@@ -608,6 +625,11 @@ fn is_proxy_option(text: &str) -> bool {
 
 fn legacy_log_error() -> String {
     "--log was removed; use --log-level, --log-format, and one or more --log-category options"
+        .to_owned()
+}
+
+fn legacy_start_service_error() -> String {
+    "--start-service was removed; use --activation-start (and --activation-list for enumeration)"
         .to_owned()
 }
 
@@ -685,7 +707,7 @@ fn parse_policy_selector(value: &str, option: &str) -> Result<PolicyNameSelector
         .map_err(|_| format!("{option} requires a valid D-Bus name pattern or :*"))
 }
 
-fn parse_start_service(value: &str, option: &str) -> Result<NamePattern, String> {
+fn parse_activation_rule(value: &str, option: &str) -> Result<ActivationRule, String> {
     let pattern = NamePattern::parse_cli(value)
         .map_err(|_| format!("{option} requires a well-known D-Bus name or NAME.* namespace"))?;
     if pattern.kind() == NamePatternKind::PidId {
@@ -693,7 +715,8 @@ fn parse_start_service(value: &str, option: &str) -> Result<NamePattern, String>
             "{option} requires a well-known D-Bus name or NAME.* namespace"
         ));
     }
-    Ok(pattern)
+    ActivationRule::new(pattern, None)
+        .map_err(|_| format!("{option} requires a well-known D-Bus name or NAME.* namespace"))
 }
 
 fn parse_call_rule(value: &str, option: &str) -> Result<MessageRule, String> {
@@ -773,15 +796,16 @@ mod tests {
     }
 
     #[test]
-    fn start_service_options_accept_exact_and_namespace_patterns() {
+    fn activation_options_accept_exact_and_namespace_patterns_separately() {
         let request = Options::parse(
             [
                 "unix:path=/run/a",
                 "/tmp/a.sock",
                 "--filter",
-                "--start-service=org.freedesktop.portal.Desktop",
-                "--start-service=org.example.Helper",
-                "--start-service=org.example.Firefox.*",
+                "--activation-start=org.freedesktop.portal.Desktop",
+                "--activation-start=org.example.Helper",
+                "--activation-start=org.example.Firefox.*",
+                "--activation-list=org.example.Visible",
             ]
             .map(OsString::from)
             .to_vec(),
@@ -790,44 +814,55 @@ mod tests {
         let Request::Start(options) = request else {
             panic!("expected proxy start request");
         };
-        assert_eq!(options.proxies[0].start_services.len(), 3);
+        assert_eq!(options.proxies[0].activation_start.len(), 3);
+        assert_eq!(options.proxies[0].activation_list.len(), 1);
         assert_eq!(
-            options.proxies[0].start_services[0].kind(),
+            options.proxies[0].activation_start[0].pattern().kind(),
             NamePatternKind::Exact
         );
         assert_eq!(
-            options.proxies[0].start_services[2].kind(),
+            options.proxies[0].activation_start[2].pattern().kind(),
             NamePatternKind::Namespace
         );
         assert_eq!(
-            options.proxies[0].start_services[2].base(),
+            options.proxies[0].activation_start[2].pattern().base(),
             "org.example.Firefox"
         );
         let plan = options.into_plan().unwrap();
         assert!(
             plan.proxies[0]
                 .policy
-                .allows_start_service("org.freedesktop.portal.Desktop")
+                .allows_activation_start("org.freedesktop.portal.Desktop", "default")
         );
         assert!(
             plan.proxies[0]
                 .policy
-                .allows_start_service("org.example.Helper")
+                .allows_activation_start("org.example.Helper", "default")
         );
         assert!(
             !plan.proxies[0]
                 .policy
-                .allows_start_service("org.example.Other")
+                .allows_activation_start("org.example.Other", "default")
         );
         assert!(
             plan.proxies[0]
                 .policy
-                .allows_start_service("org.example.Firefox.profile_1")
+                .allows_activation_start("org.example.Firefox.profile_1", "default")
         );
         assert!(
             !plan.proxies[0]
                 .policy
-                .allows_start_service("org.example.Firefox2")
+                .allows_activation_start("org.example.Firefox2", "default")
+        );
+        assert!(
+            plan.proxies[0]
+                .policy
+                .allows_activation_list("org.example.Visible", "default")
+        );
+        assert!(
+            !plan.proxies[0]
+                .policy
+                .allows_activation_start("org.example.Visible", "default")
         );
 
         for name in ["", ":1.42", "org", "org.example.Helper-*-*"] {
@@ -835,11 +870,29 @@ mod tests {
                 Options::parse(vec![
                     OsString::from("unix:path=/run/a"),
                     OsString::from("/tmp/a.sock"),
-                    OsString::from(format!("--start-service={name}")),
+                    OsString::from(format!("--activation-start={name}")),
                 ],)
                 .is_err()
             );
         }
+        let legacy = Options::parse(
+            [
+                "unix:path=/run/a",
+                "/tmp/a.sock",
+                "--start-service=org.example.Service",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+        .unwrap_err();
+        assert!(legacy.contains("use --activation-start"));
+        let legacy_without_value = Options::parse(
+            ["--start-service", "unix:path=/run/a", "/tmp/a.sock"]
+                .map(OsString::from)
+                .to_vec(),
+        )
+        .unwrap_err();
+        assert!(legacy_without_value.contains("use --activation-start"));
     }
 
     #[test]

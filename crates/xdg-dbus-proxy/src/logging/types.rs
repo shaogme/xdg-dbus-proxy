@@ -88,6 +88,7 @@ impl LogError {
 pub(crate) enum PolicyLogReason {
     Destination,
     DefaultBackend,
+    ActivationPolicy,
     DenyRule,
     NoRoute,
     BroadTalkAccess,
@@ -116,6 +117,7 @@ impl PolicyLogReason {
         match self {
             Self::Destination => "destination",
             Self::DefaultBackend => "default_backend",
+            Self::ActivationPolicy => "activation_policy",
             Self::DenyRule => "deny_rule",
             Self::NoRoute => "no_route",
             Self::BroadTalkAccess => "broad_talk_access",

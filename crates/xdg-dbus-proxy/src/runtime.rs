@@ -245,7 +245,9 @@ mod tests {
         BodyValue, ByteOrder, Frame, Header, MAX_MESSAGE_BYTES, MessageBuilder, MessageKind,
     };
     use libc::{F_DUPFD_CLOEXEC, SIGTERM, dup2, fcntl, geteuid, kill};
-    use proxy_policy::{AccessLevel, NamePattern, NamePatternKind, Policy, RouteRule, Router};
+    use proxy_policy::{
+        AccessLevel, ActivationRule, NamePattern, NamePatternKind, Policy, RouteRule, Router,
+    };
     use proxy_transport::AuthIdentity;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -1317,6 +1319,20 @@ mod tests {
                 NamePattern::new(NamePatternKind::Exact, "org.container.Activator").unwrap(),
             )
             .unwrap();
+        policy.add_activation_list(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, "org.host.Activator").unwrap(),
+                Some(String::from("host")),
+            )
+            .unwrap(),
+        );
+        policy.add_activation_list(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, "org.container.Activator").unwrap(),
+                Some(String::from("container")),
+            )
+            .unwrap(),
+        );
         let router = Router::new(
             [String::from("host"), String::from("container")],
             Some(String::from("host")),

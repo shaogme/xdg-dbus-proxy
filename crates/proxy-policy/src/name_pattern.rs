@@ -21,6 +21,12 @@ pub struct NamePattern {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActivationRule {
+    pattern: NamePattern,
+    backend: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PolicyNameSelector {
     WellKnown(NamePattern),
     Unique,
@@ -148,6 +154,31 @@ impl NamePattern {
             NamePatternKind::PidId => 2,
             NamePatternKind::Namespace => 1,
         }
+    }
+}
+
+impl ActivationRule {
+    pub fn new(pattern: NamePattern, backend: Option<String>) -> Result<Self, NamePatternError> {
+        if pattern.kind() == NamePatternKind::PidId || backend.as_deref().is_some_and(str::is_empty)
+        {
+            return Err(NamePatternError::InvalidPattern);
+        }
+        Ok(Self { pattern, backend })
+    }
+
+    pub fn pattern(&self) -> &NamePattern {
+        &self.pattern
+    }
+
+    pub fn backend(&self) -> Option<&str> {
+        self.backend.as_deref()
+    }
+
+    pub fn matches(&self, name: &str, backend: &str) -> bool {
+        self.backend
+            .as_deref()
+            .is_none_or(|selector| selector == backend)
+            && self.pattern.matches(name)
     }
 }
 

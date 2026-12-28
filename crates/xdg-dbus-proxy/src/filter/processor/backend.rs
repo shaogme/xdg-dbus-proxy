@@ -420,15 +420,24 @@ impl BackendFrameProcessor {
                         "backend returned an invalid owner list",
                     ));
                 }
-                context
-                    .owner_snapshot
-                    .load_names(header, body, context.maximum_names)?;
+                if let Err(error) =
+                    context
+                        .owner_snapshot
+                        .load_names(header, body, context.maximum_names)
+                {
+                    context.owner_snapshot.fail(context.owners);
+                    return Err(error);
+                }
                 return Self::next_owner_query(context, header.byte_order());
             }
             ClientCallKind::InternalOwnerQuery(name) => {
-                context
+                if let Err(error) = context
                     .owner_snapshot
-                    .record_owner_reply(name, header, body)?;
+                    .record_owner_reply(name, header, body)
+                {
+                    context.owner_snapshot.fail(context.owners);
+                    return Err(error);
+                }
                 return Self::next_owner_query(context, header.byte_order());
             }
             ClientCallKind::AddMatch(_) | ClientCallKind::RemoveMatch(_)
@@ -526,19 +535,23 @@ impl BackendFrameProcessor {
                     })
                     .filter(|name| seen.insert(name.clone()))
                     .collect::<Vec<_>>();
-                let owners = context.owners.read();
-                let filtered = context.policy.filter_names_for_session(
-                    visible_names.iter().map(String::as_str),
-                    PolicyContext {
-                        owners: &owners,
-                        client_unique_name: context.client_unique_name.as_deref(),
-                        client_host_process_id: context.client_host_process_id,
-                        client_namespace_process_id: context.client_namespace_process_id,
-                        router: Some(context.router),
-                        backend: Some(context.backend),
-                    },
-                    context.session,
-                );
+                let filtered = if matches!(&kind, ClientCallKind::ListActivatableNames) {
+                    visible_names
+                } else {
+                    let owners = context.owners.read();
+                    context.policy.filter_names_for_session(
+                        visible_names.iter().map(String::as_str),
+                        PolicyContext {
+                            owners: &owners,
+                            client_unique_name: context.client_unique_name.as_deref(),
+                            client_host_process_id: context.client_host_process_id,
+                            client_namespace_process_id: context.client_namespace_process_id,
+                            router: Some(context.router),
+                            backend: Some(context.backend),
+                        },
+                        context.session,
+                    )
+                };
                 replacement_body = Some(
                     MessageBuilder::encode_string_array(&filtered, header.byte_order()).map_err(
                         |_| Error::new(ErrorKind::InvalidData, "cannot filter name list"),

@@ -256,19 +256,16 @@ fn peer_closed(events: i16) -> bool {
 mod tests {
     use std::{
         io::ErrorKind,
-        os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        os::fd::{AsRawFd, FromRawFd, OwnedFd},
     };
 
-    use libc::{AF_UNIX, F_GETFD, F_SETFD, FD_CLOEXEC, SOCK_STREAM, fcntl, pipe, socketpair};
+    use libc::{AF_UNIX, O_CLOEXEC, SOCK_CLOEXEC, SOCK_STREAM, pipe2, socketpair};
 
     use super::ReadinessFd;
 
     fn pipe_pair() -> (OwnedFd, OwnedFd) {
         let mut descriptors = [-1; 2];
-        assert_eq!(unsafe { pipe(descriptors.as_mut_ptr()) }, 0);
-        for descriptor in descriptors {
-            set_close_on_exec(descriptor);
-        }
+        assert_eq!(unsafe { pipe2(descriptors.as_mut_ptr(), O_CLOEXEC) }, 0);
         unsafe {
             (
                 OwnedFd::from_raw_fd(descriptors[0]),
@@ -280,24 +277,22 @@ mod tests {
     fn socket_pair() -> (OwnedFd, OwnedFd) {
         let mut descriptors = [-1; 2];
         assert_eq!(
-            unsafe { socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors.as_mut_ptr(),) },
+            unsafe {
+                socketpair(
+                    AF_UNIX,
+                    SOCK_STREAM | SOCK_CLOEXEC,
+                    0,
+                    descriptors.as_mut_ptr(),
+                )
+            },
             0
         );
-        for descriptor in descriptors {
-            set_close_on_exec(descriptor);
-        }
         unsafe {
             (
                 OwnedFd::from_raw_fd(descriptors[0]),
                 OwnedFd::from_raw_fd(descriptors[1]),
             )
         }
-    }
-
-    fn set_close_on_exec(descriptor: RawFd) {
-        let flags = unsafe { fcntl(descriptor, F_GETFD) };
-        assert!(flags >= 0);
-        assert_eq!(unsafe { fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC) }, 0);
     }
 
     #[test]

@@ -175,6 +175,7 @@ impl Config {
         let value = strict.into_value();
         reject_removed_sloppy_names(&value)?;
         reject_removed_logging_events(&value)?;
+        reject_removed_start_services(&value)?;
         let config = from_value::<ConfigFile>(value)
             .map_err(|error| format!("invalid configuration shape: {error}"))?;
         validate_config(config)
@@ -211,6 +212,25 @@ fn reject_removed_sloppy_names(value: &Value) -> Result<(), String> {
     }) {
         return Err(
             "sloppy_names was removed; migrate it to policy.see with {\"kind\":\"unique\"}"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn reject_removed_start_services(value: &Value) -> Result<(), String> {
+    let Some(proxies) = value.get("proxies").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    if proxies.iter().any(|proxy| {
+        proxy
+            .as_object()
+            .and_then(|fields| fields.get("policy"))
+            .and_then(Value::as_object)
+            .is_some_and(|fields| fields.contains_key("start_services"))
+    }) {
+        return Err(
+            "policy.start_services was removed; migrate it to policy.activation.start (configuration version remains 1)"
                 .to_owned(),
         );
     }
@@ -419,6 +439,14 @@ fn validate_config(config: ConfigFile) -> Result<RunPlan, String> {
             .map(PolicyConfig::convert)
             .transpose()?
             .unwrap_or_default();
+        policy
+            .validate_activation_backends(&router)
+            .map_err(|error| {
+                format!(
+                    "proxy {} has invalid activation policy: {error:?}",
+                    proxy.name
+                )
+            })?;
         let dynamic_policy = proxy
             .dynamic_policy
             .map(|dynamic| {
@@ -780,39 +808,60 @@ mod tests {
     }
 
     #[test]
-    fn version_one_accepts_exact_and_namespace_start_service_selectors() {
+    fn version_one_accepts_independent_backend_scoped_activation_selectors() {
         let configured = FILTER_CONFIG.replace(
             "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
-            "\"policy\": {\"start_services\": [{\"kind\": \"exact\", \"base\": \"org.freedesktop.portal.Desktop\"}, {\"kind\": \"namespace\", \"base\": \"org.example.Helper\"}]}",
+            "\"policy\": {\"activation\": {\"start\": [{\"kind\": \"exact\", \"base\": \"org.freedesktop.portal.Desktop\", \"backend\": \"host\"}, {\"kind\": \"namespace\", \"base\": \"org.example.Helper\"}], \"list\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\", \"backend\": \"host\"}]}}",
         );
         let plan = Config::parse(configured.as_bytes()).unwrap();
         assert!(
             plan.proxies[0]
                 .policy
-                .allows_start_service("org.freedesktop.portal.Desktop")
+                .allows_activation_start("org.freedesktop.portal.Desktop", "host")
         );
         assert!(
             plan.proxies[0]
                 .policy
-                .allows_start_service("org.example.Helper")
+                .allows_activation_start("org.example.Helper", "host")
         );
         assert!(
             plan.proxies[0]
                 .policy
-                .allows_start_service("org.example.Helper.Profile")
+                .allows_activation_start("org.example.Helper", "other")
+        );
+        assert!(
+            plan.proxies[0]
+                .policy
+                .allows_activation_start("org.example.Helper.Profile", "host")
         );
         assert!(
             !plan.proxies[0]
                 .policy
-                .allows_start_service("org.example.Helper2")
+                .allows_activation_start("org.example.Helper2", "host")
         );
         assert!(
             !plan.proxies[0]
                 .policy
-                .allows_start_service("org.example.Other")
+                .allows_activation_start("org.example.Other", "host")
+        );
+        assert!(
+            !plan.proxies[0]
+                .policy
+                .allows_activation_start("org.freedesktop.portal.Desktop", "other")
+        );
+        assert!(
+            plan.proxies[0]
+                .policy
+                .allows_activation_list("org.example.Visible", "host")
+        );
+        assert!(
+            !plan.proxies[0]
+                .policy
+                .allows_activation_list("org.example.Helper", "host")
         );
 
-        let exact_selector = r#"{"kind": "exact", "base": "org.freedesktop.portal.Desktop"}"#;
+        let exact_selector =
+            r#"{"kind": "exact", "base": "org.freedesktop.portal.Desktop", "backend": "host"}"#;
         let invalid_selectors = [
             r#""org.freedesktop.portal.Desktop""#,
             r#"{"kind":"pid_id","base":"org.example.Helper"}"#,
@@ -824,15 +873,43 @@ mod tests {
             let invalid_config = configured.replace(exact_selector, invalid_selector);
             assert!(Config::parse(invalid_config.as_bytes()).is_err());
         }
-        let legacy = configured.replace(exact_selector, r#""org.freedesktop.portal.Desktop""#);
-        assert!(parse_error(&legacy).contains("kind"));
+        let unknown_backend =
+            configured.replace("\"backend\": \"host\"", "\"backend\": \"missing\"");
+        assert!(parse_error(&unknown_backend).contains("UnknownBackend(\"missing\")"));
 
         let without_start_services = Config::parse(FILTER_CONFIG.as_bytes()).unwrap();
         assert!(
             !without_start_services.proxies[0]
                 .policy
-                .allows_start_service("org.example.Visible")
+                .allows_activation_start("org.example.Visible", "host")
         );
+        assert!(
+            !without_start_services.proxies[0]
+                .policy
+                .allows_activation_list("org.example.Visible", "host")
+        );
+        let legacy = FILTER_CONFIG.replace(
+            "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
+            "\"policy\": {\"start_services\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
+        );
+        assert!(parse_error(&legacy).contains("policy.start_services was removed"));
+    }
+
+    #[test]
+    fn version_one_rejects_null_activation_backends() {
+        let policy =
+            "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}";
+        let start_null = FILTER_CONFIG.replace(
+            policy,
+            "\"policy\": {\"activation\": {\"start\": [{\"kind\": \"exact\", \"base\": \"org.example.Service\", \"backend\": null}]}}",
+        );
+        assert!(parse_error(&start_null).contains("null is not allowed"));
+
+        let list_null = FILTER_CONFIG.replace(
+            policy,
+            "\"policy\": {\"activation\": {\"list\": [{\"kind\": \"exact\", \"base\": \"org.example.Service\", \"backend\": null}]}}",
+        );
+        assert!(parse_error(&list_null).contains("null is not allowed"));
     }
 
     #[test]

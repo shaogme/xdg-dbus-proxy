@@ -60,7 +60,8 @@ repeated where noted.
 | `--log-message-header=FIELD` | Allow one message header field (`path`, `interface`, `member`, `sender`, or `destination`) in trace message records. Repeatable. |
 | `--see=NAME` | Grant `SEE` access to a well-known name pattern or `:*` for unique names. Repeatable. |
 | `--talk=NAME` | Grant `TALK` access to a well-known name pattern or `:*` for unique names. Repeatable. |
-| `--start-service=NAME` | Allow `StartServiceByName` for an exact well-known name or `NAME.*` namespace. Repeatable; does not allow ordinary calls or signals. |
+| `--activation-start=NAME` | Allow explicit starts and calls that trigger activation for an exact well-known name or `NAME.*` namespace. Repeatable. |
+| `--activation-list=NAME` | Show an exact well-known name or `NAME.*` namespace in `ListActivatableNames`. Repeatable. |
 | `--own=NAME` | Grant `OWN` access to a name pattern. Repeatable. |
 | `--call=NAME=RULE` | Add a method-call rule. `NAME` may be a well-known name pattern or `:*`. Repeatable; any matching rule can authorize the call. |
 | `--broadcast=NAME=RULE` | Add a broadcast-signal rule. `NAME` may be a well-known name pattern or `:*`. Repeatable; any matching rule can authorize the signal, subject to a client match subscription. |
@@ -122,15 +123,20 @@ permission:
   It does not grant ordinary-message access, name visibility, or read-only
   owner queries.
 
-`StartServiceByName` has a separate exact-name and namespace allowlist. `TALK` does not
-authorize service activation, and an allowlist entry does not grant ordinary
-method or signal access. Use `--start-service=org.freedesktop.portal.Desktop`
-or `--start-service=org.example.Firefox.*`, or add a selector to JSON
-`policy.start_services`. A narrow `calls` rule can
-grant selected Portal methods separately. Entries match the client-visible
-name before alias rewriting, so list an alias name when clients request it.
-The default is an empty allowlist, and `ListActivatableNames` visibility does
-not grant activation permission.
+Service activation has separate `start` and `list` permissions. `start`
+authorizes `StartServiceByName` even when the target already has an owner. It
+also gates a method call to an unowned well-known name, which must separately
+pass ordinary `TALK` or `calls` authorization. Calls to owned services do not
+need `start`. Unique destinations skip activation checks. If the owner snapshot
+is incomplete, calls to well-known names fail closed.
+
+`list` alone controls `ListActivatableNames`; it neither grants start nor
+ordinary call access. `SEE` does not affect this list, and an empty list policy
+returns an empty array. The repeatable `--activation-start=NAME` and
+`--activation-list=NAME` options accept exact names and `NAME.*` namespaces.
+For positional proxies, each rule applies to the proxy's routed backend.
+JSON rules can optionally name a `backend`. Rules match the client-visible
+name before alias rewriting.
 
 Backend-initiated method calls and unicast signals can target the client's
 backend unique name or a well-known name currently owned by the client on that
@@ -333,12 +339,12 @@ static policy, and dynamic policy.
 
 ### Filter policy fields
 
-The `policy` object may contain `see`, `talk`, `start_services`, `own`,
-`calls`, `broadcasts`, `callbacks`, and `unicast_signals` arrays. The
-`start_services` array contains objects with `kind` set to `exact` or
-`namespace` and a well-known `base`; it does not accept PID-ID patterns or
-unique names. Namespace matching includes the base and names following it at
-a dot boundary.
+The `policy` object may contain `see`, `talk`, `activation`, `own`, `calls`,
+`broadcasts`, `callbacks`, and `unicast_signals`. The optional `activation`
+object contains independent `start` and `list` arrays. Each selector has
+`kind` set to `exact` or `namespace`, a well-known `base`, and an optional
+configured `backend`. PID-ID patterns and unique names are not accepted.
+Namespace matching includes the base and names following it at a dot boundary.
 Access arrays contain name-pattern objects such as
 `{ "kind": "exact", "base": "org.example.Service" }`.
 
@@ -347,10 +353,15 @@ Portal calls:
 
 ```json
 "policy": {
-  "start_services": [
-    { "kind": "exact", "base": "org.freedesktop.portal.Desktop" },
-    { "kind": "namespace", "base": "org.example.Firefox" }
-  ]
+  "activation": {
+    "start": [
+      { "kind": "exact", "base": "org.freedesktop.portal.Desktop", "backend": "session" },
+      { "kind": "namespace", "base": "org.example.Firefox" }
+    ],
+    "list": [
+      { "kind": "exact", "base": "org.freedesktop.portal.Desktop", "backend": "session" }
+    ]
+  }
 }
 ```
 
@@ -388,12 +399,13 @@ policy service evaluates the call.
 
 Each configured field narrows a rule; all fields and argument predicates in
 one rule must match. Different rules are alternatives. A broad `talk` grant
-allows ordinary calls without a detailed call rule, but never authorizes
-`StartServiceByName`. Service activation is decided only by the exact and
-namespace `start_services` selectors. A dynamic policy service
-is consulted for a matching detailed call rule when broad access has not
-already authorized the call. Broadcast rules also require a matching client
-`AddMatch` subscription.
+allows ordinary calls without a detailed call rule, but never grants service
+activation. Start rules apply to explicit `StartServiceByName` and unowned
+well-known method destinations. When a method call is to an unowned service,
+both the start rule and normal call authorization must pass. A dynamic policy
+service is consulted for a matching detailed call rule when broad access has
+not already authorized the call. Broadcast rules also require a matching
+client `AddMatch` subscription.
 
 ### Dynamic policy
 

@@ -9,8 +9,8 @@ pub use {
     aliases::{AliasError, AliasSpec, AliasTarget, UniqueNameMap},
     body_predicate::{ArgumentValue, BodyPredicate, BodyPredicateError, PredicateValue},
     name_pattern::{
-        NamePattern, NamePatternError, NamePatternKind, PathPattern, PathPatternKind,
-        PolicyNameSelector,
+        ActivationRule, NamePattern, NamePatternError, NamePatternKind, PathPattern,
+        PathPatternKind, PolicyNameSelector,
     },
     owner_state::{
         NameOwnerChange, OwnerTracker, OwnerTrackerError, SharedOwnerLease, SharedOwnerTracker,

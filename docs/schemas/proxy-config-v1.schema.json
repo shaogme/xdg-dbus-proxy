@@ -72,13 +72,23 @@
         }
       ]
     },
-    "serviceSelector": {
-      "description": "StartServiceByName authorization accepts exact names or a dot-delimited namespace including its base name.",
+    "activationSelector": {
+      "description": "Activation rules match client-visible exact names or dot-delimited namespaces including the base name. An optional backend limits the rule to one configured backend.",
       "type": "object",
       "required": ["kind", "base"],
       "properties": {
         "kind": { "enum": ["exact", "namespace"] },
-        "base": { "$ref": "#/$defs/busName" }
+        "base": { "$ref": "#/$defs/busName" },
+        "backend": { "$ref": "#/$defs/identifier" }
+      },
+      "additionalProperties": false
+    },
+    "activation": {
+      "description": "Start authorizes explicit StartServiceByName and calls that trigger activation when a service has no owner. List independently controls ListActivatableNames results. Both default to empty.",
+      "type": "object",
+      "properties": {
+        "start": { "type": "array", "items": { "$ref": "#/$defs/activationSelector" } },
+        "list": { "type": "array", "items": { "$ref": "#/$defs/activationSelector" } }
       },
       "additionalProperties": false
     },
@@ -232,7 +242,7 @@
       "properties": {
         "see": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
         "talk": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
-        "start_services": { "type": "array", "items": { "$ref": "#/$defs/serviceSelector" } },
+        "activation": { "$ref": "#/$defs/activation" },
         "own": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
         "calls": { "type": "array", "items": { "$ref": "#/$defs/callRule" } },
         "broadcasts": { "type": "array", "items": { "$ref": "#/$defs/broadcastRule" } },

@@ -20,8 +20,8 @@ class ActivatedService(ServiceInterface):
 async def serve(name):
     address = os.environ["DBUS_STARTER_ADDRESS"]
     bus = await MessageBus(bus_address=address).connect()
-    await bus.request_name(name)
     bus.export("/org/example/Activation", ActivatedService())
+    await bus.request_name(name)
     await bus.wait_for_disconnect()
 
 

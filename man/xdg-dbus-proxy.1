@@ -65,11 +65,14 @@ Grant TALK access to a well-known name pattern or use :* for every valid unique
 name. TALK on :* grants broad access to ordinary calls and signals from all
 unique names; enable it only when the configuration intends that access.
 .TP
-.BI --start-service= NAME
-Allow StartServiceByName for one exact well-known D-Bus name or a NAME.*
-namespace. Repeatable;
-does not grant ordinary method or signal access. TALK does not authorize
-service activation.
+.BI --activation-start= NAME
+Allow explicit starts and calls that trigger activation for an exact
+well-known D-Bus name or a NAME.* namespace. Repeatable. Calls to unowned
+services also need ordinary TALK or call-rule permission.
+.TP
+.BI --activation-list= NAME
+Show an exact well-known D-Bus name or a NAME.* namespace in
+ListActivatableNames. Repeatable; this does not grant start or call access.
 .TP
 .BI --own= NAME
 Grant OWN access to a name pattern. Repeatable; entries accumulate.
@@ -106,12 +109,17 @@ OWN, route, and deny rules accept only well-known patterns. Migrate the removed
 replaced by a {"kind":"unique"} entry in policy.see. TALK on :* grants broad
 access to all matching unique names.
 .PP
-StartServiceByName is authorized only for an exact or namespace selector in
-the independent start_services allowlist. A namespace includes its base name
-and dot-delimited descendants. An entry does not grant ordinary calls or signals;
-use a narrow calls rule when a client also needs a selected method. Names are
-matched as requested by the client before alias rewriting. The default list
-is empty. ListActivatableNames does not grant permission to start a service.
+Activation has independent start and list rules, each defaulting to empty.
+Explicit StartServiceByName always requires start permission. A method call to
+an owned service requires only ordinary TALK or call-rule permission; a call
+to an unowned well-known name requires both start and ordinary call permission.
+Unique destinations skip activation checks. An incomplete owner snapshot denies
+calls to well-known names. ListActivatableNames is filtered only by list rules;
+SEE does not affect its results. Names match the client-visible name before
+alias rewriting, and JSON rules may limit a selector to one configured backend.
+Configuration version remains 1, but policy.start_services and --start-service
+are rejected. Migrating start_services to activation.start adds permission for
+calls that trigger implicit activation.
 .PP
 Backend method calls and unicast signals may target the client's backend
 unique name or a well-known name currently owned by the client on that backend.

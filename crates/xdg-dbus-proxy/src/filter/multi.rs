@@ -809,8 +809,8 @@ mod tests {
 
     use dbus_wire::{BodyValue, ByteOrder, Frame, MatchRule, MessageBuilder, MessageKind};
     use proxy_policy::{
-        AccessLevel, AliasSpec, NameOwnerChange, NamePattern, NamePatternKind, Policy, RouteRule,
-        Router, SharedOwnerTracker,
+        AccessLevel, ActivationRule, AliasSpec, NameOwnerChange, NamePattern, NamePatternKind,
+        Policy, RouteRule, Router, SharedOwnerTracker,
     };
     use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor};
     use tokio::time::sleep;
@@ -848,6 +848,13 @@ mod tests {
                 NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
             )
             .unwrap();
+        policy.add_activation_start(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+                None,
+            )
+            .unwrap(),
+        );
         FilterProcessor::new(FilterProcessorOptions {
             client_host_process_id: None,
             client_namespace_process_id: None,
@@ -1530,6 +1537,7 @@ mod tests {
         let namespace_child = "org.public.Firefox.profile_1";
         let namespace_source_child = "org.internal.Firefox.profile_1";
         let unapproved = "org.public.Unapproved";
+        let wrong_backend = "org.public.WrongBackend";
         let router = Router::new(
             [String::from("container"), String::from("host")],
             Some(String::from("host")),
@@ -1545,8 +1553,27 @@ mod tests {
         )
         .unwrap();
         let mut policy = Policy::new();
-        policy.add_start_service(NamePattern::new(NamePatternKind::Exact, visible).unwrap());
-        policy.add_start_service(NamePattern::new(NamePatternKind::Namespace, namespace).unwrap());
+        policy.add_activation_start(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, visible).unwrap(),
+                Some(String::from("container")),
+            )
+            .unwrap(),
+        );
+        policy.add_activation_start(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Namespace, namespace).unwrap(),
+                Some(String::from("container")),
+            )
+            .unwrap(),
+        );
+        policy.add_activation_start(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, wrong_backend).unwrap(),
+                Some(String::from("container")),
+            )
+            .unwrap(),
+        );
         let host_owners = SharedOwnerTracker::new(32).unwrap();
         let container_owners = SharedOwnerTracker::new(32).unwrap();
         let processors = [
@@ -1616,7 +1643,12 @@ mod tests {
             );
         }
 
-        for (serial, name) in [(74, source), (77, namespace_source_child), (75, unapproved)] {
+        for (serial, name) in [
+            (74, source),
+            (77, namespace_source_child),
+            (75, unapproved),
+            (78, wrong_backend),
+        ] {
             let denied = multi
                 .process(
                     FrameDirection::ClientToBackend,

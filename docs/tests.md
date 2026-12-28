@@ -105,14 +105,13 @@ The real-bus cases exercise:
 - Hidden-name behavior for management queries, `ListQueuedOwners` requiring
   SEE, and OWN granting only `RequestName` and `ReleaseName`.
 - Alias translation in bus-management replies and owner-change events.
-- Exact and namespace `StartServiceByName` policy matching, including
-  namespace dot boundaries, unique-name rejection, and duplicate-rule
-  deduplication; service permission stays independent from TALK and ordinary
-  calls.
-- Exact and namespace `StartServiceByName` allowlisting across routed aliases:
-  TALK alone is denied, authorized client-visible names are rewritten and sent
-  to the selected backend, unapproved aliases are denied, and a separate
-  narrow call rule is required to invoke an activated fixture.
+- Exact and namespace activation rules, namespace dot boundaries, backend
+  scope, rule deduplication, and independent `start` and `list` permissions.
+- Explicit starts and implicit activation across routed aliases; unowned
+  calls require both start and ordinary call policy, owned calls require only
+  ordinary call policy, and incomplete owner snapshots fail closed.
+- `ListActivatableNames` filtering by activation list rules without SEE,
+  including alias translation, backend scope, and result deduplication.
 - Name-owner release and reacquisition, including the client's merged bus view.
 - Routing to two physical backends, alias presentation, route precedence,
   deny handling, and fail-closed behavior when a required default is absent.

@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use crate::logging::LogHandle;
 use dbus_wire::{ByteOrder, MessageBuilder, MessageKind};
-use proxy_policy::{AccessLevel, NamePattern, NamePatternKind, Policy, Router, SharedOwnerTracker};
+use proxy_policy::{
+    AccessLevel, ActivationRule, NamePattern, NamePatternKind, Policy, Router, SharedOwnerTracker,
+};
 
 use super::super::{FilterProcessor, FilterProcessorOptions};
 
@@ -87,6 +89,13 @@ impl ProcessorTestHelpers {
                 NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
             )
             .unwrap();
+        policy.add_activation_start(
+            ActivationRule::new(
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+                None,
+            )
+            .unwrap(),
+        );
         Self::processor_with_policy(policy)
     }
 

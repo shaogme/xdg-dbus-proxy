@@ -251,14 +251,18 @@ validates recognized calls such as `Hello`, `AddMatch`, `RemoveMatch`, name
 queries/listing, and ownership operations, including their signatures and
 required access level. `ListQueuedOwners` requires `SEE`; `OWN` alone is not
 enough. Unknown or malformed management calls are denied.
-`StartServiceByName` requires a matching exact or namespace well-known name in
-the independent `start_services` allowlist; namespace matching includes its
-base and descendants separated by a dot. `TALK` does not authorize it. The
-allowlist does not grant ordinary calls or signals. The request is matched
-against the client-visible name before alias rewriting, then normal route and
-alias logic forwards an allowed request. It does not depend on an owner
-snapshot, and `ListActivatableNames` does not imply permission to start a
-listed service.
+Service activation has independent `activation.start` and `activation.list`
+rules. Start rules match an exact well-known name or a namespace including its
+base and dot-delimited descendants, optionally limited to a backend. They
+match the client-visible name before alias rewriting. Explicit
+`StartServiceByName` always requires a start rule, including for an already
+owned service. A method call to an owned service uses the ordinary `TALK` or
+`calls` policy. A method call to an unowned well-known name requires both a
+start rule and ordinary method-call permission; an incomplete owner snapshot
+fails closed. Unique destinations skip activation checks. `activation.list`
+independently filters `ListActivatableNames` after alias translation. `SEE`
+does not affect this list, and list permission does not grant start or call
+access. Both rule sets default to empty.
 `Hello` is accepted once per session. Match subscriptions are parsed and
 tracked per session, capped at 512 entries, and `RemoveMatch` requires a
 matching registered rule. Match rules allow ASCII spaces and horizontal tabs

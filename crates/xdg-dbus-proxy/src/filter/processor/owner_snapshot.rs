@@ -13,6 +13,7 @@ use proxy_policy::SharedOwnerTracker;
 use dbus_wire::{Frame, MAX_MESSAGE_BYTES};
 
 const NAME_OWNER_MATCH_RULE: &str = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged'";
+const NAME_HAS_NO_OWNER_ERROR: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 
 #[derive(Default)]
 pub(super) struct OwnerSnapshot {
@@ -92,28 +93,37 @@ impl OwnerSnapshot {
         header: &Header,
         body: &[u8],
     ) -> Result<()> {
-        if header.kind() == MessageKind::MethodReturn && header.signature() == "s" {
-            let owner = header
-                .decode_body_arguments(body, &[0])
-                .ok()
-                .and_then(|mut values| values.pop());
-            let Some(BodyValue::String(owner)) = owner else {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "invalid owner query reply",
-                ));
-            };
-            if !Header::is_valid_unique_name(&owner) {
-                if name == BUS_NAME && owner == BUS_NAME {
-                    return Ok(());
-                }
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "invalid owner unique name",
-                ));
-            }
-            self.names.push((name, owner));
+        if header.kind() == MessageKind::Error
+            && header.error_name() == Some(NAME_HAS_NO_OWNER_ERROR)
+        {
+            return Ok(());
         }
+        if header.kind() != MessageKind::MethodReturn || header.signature() != "s" {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "invalid owner query reply",
+            ));
+        }
+        let owner = header
+            .decode_body_arguments(body, &[0])
+            .ok()
+            .and_then(|mut values| values.pop());
+        let Some(BodyValue::String(owner)) = owner else {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "invalid owner query reply",
+            ));
+        };
+        if !Header::is_valid_unique_name(&owner) {
+            if name == BUS_NAME && owner == BUS_NAME {
+                return Ok(());
+            }
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "invalid owner unique name",
+            ));
+        }
+        self.names.push((name, owner));
         Ok(())
     }
 
@@ -220,5 +230,41 @@ fn owner_snapshot_rejects_non_unique_owners_for_other_names() {
         .record_owner_reply("org.example.Service".to_owned(), frame.header(), body)
         .unwrap_err();
 
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+}
+
+#[cfg(test)]
+#[test]
+fn owner_snapshot_only_ignores_name_has_no_owner_errors() {
+    let mut no_owner_snapshot = OwnerSnapshot::default();
+    let no_owner_error = MessageBuilder::new(MessageKind::Error, 1, ByteOrder::Little)
+        .error_name(NAME_HAS_NO_OWNER_ERROR)
+        .reply_serial(1)
+        .build()
+        .unwrap();
+    let no_owner_frame = Frame::parse(no_owner_error, MAX_MESSAGE_BYTES).unwrap();
+    no_owner_snapshot
+        .record_owner_reply(
+            String::from("org.example.Service"),
+            no_owner_frame.header(),
+            &no_owner_frame.bytes()[no_owner_frame.header().header_len()..],
+        )
+        .unwrap();
+    assert!(no_owner_snapshot.names.is_empty());
+
+    let mut failed_snapshot = OwnerSnapshot::default();
+    let unexpected_error = MessageBuilder::new(MessageKind::Error, 2, ByteOrder::Little)
+        .error_name("org.freedesktop.DBus.Error.AccessDenied")
+        .reply_serial(2)
+        .build()
+        .unwrap();
+    let unexpected_frame = Frame::parse(unexpected_error, MAX_MESSAGE_BYTES).unwrap();
+    let error = failed_snapshot
+        .record_owner_reply(
+            String::from("org.example.Service"),
+            unexpected_frame.header(),
+            &unexpected_frame.bytes()[unexpected_frame.header().header_len()..],
+        )
+        .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidData);
 }

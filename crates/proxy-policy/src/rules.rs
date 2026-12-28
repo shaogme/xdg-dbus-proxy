@@ -1,3 +1,4 @@
+mod management_policy;
 mod message;
 mod pid_policy;
 mod policy;
@@ -21,6 +22,7 @@ pub enum PolicyError {
     InvalidPeerName,
     DuplicateArgumentIndex,
     InvalidReturnSignature,
+    UnknownBackend(String),
 }
 
 #[derive(Clone, Copy)]
@@ -38,10 +40,10 @@ mod tests {
     use dbus_wire::{ByteOrder, Frame, MatchMessage, MatchRule, MessageBuilder, MessageKind};
 
     use crate::{
-        AccessLevel, AliasSpec, BroadcastRule, BusManagementCall, ClientDestinationSelector,
-        InboundRule, ManagementDecision, MessageRule, NamePattern, NamePatternKind, OwnerTracker,
-        PathPattern, PathPatternKind, Policy, PolicyContext, PolicyNameSelector, Router,
-        SessionPolicyState,
+        AccessLevel, ActivationRule, AliasSpec, BroadcastRule, BusManagementCall,
+        ClientDestinationSelector, InboundRule, ManagementDecision, MessageRule, NamePattern,
+        NamePatternKind, OwnerTracker, PathPattern, PathPatternKind, Policy, PolicyContext,
+        PolicyError, PolicyNameSelector, Router, SessionPolicyState,
     };
 
     const TEST_BUS_NAME: &str = "org.freedesktop.DBus";
@@ -890,7 +892,19 @@ mod tests {
     fn service_activation_patterns_are_independent_from_other_access() {
         let name = "org.freedesktop.portal.Desktop";
         let owners = OwnerTracker::new(8).unwrap();
-        let context = context(&owners);
+        let router = Router::new(
+            [String::from("session")],
+            Some(String::from("session")),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let context = PolicyContext {
+            router: Some(&router),
+            backend: Some("session"),
+            ..context(&owners)
+        };
         let mut talk_policy = Policy::new();
         talk_policy
             .add_access(
@@ -935,8 +949,8 @@ mod tests {
 
         let mut policy = Policy::new();
         let exact = NamePattern::new(NamePatternKind::Exact, name).unwrap();
-        policy.add_start_service(exact.clone());
-        policy.add_start_service(exact);
+        policy.add_activation_start(ActivationRule::new(exact.clone(), None).unwrap());
+        policy.add_activation_start(ActivationRule::new(exact, None).unwrap());
         let allowed = request(92, "StartServiceByName", "su", name);
         assert_eq!(
             policy.authorize_management_call(
@@ -971,12 +985,12 @@ mod tests {
         }
         let namespace =
             NamePattern::new(NamePatternKind::Namespace, "org.example.Firefox").unwrap();
-        policy.add_start_service(namespace);
-        assert!(policy.allows_start_service("org.example.Firefox"));
-        assert!(policy.allows_start_service("org.example.Firefox.profile_1"));
-        assert!(!policy.allows_start_service("org.example.Firefox2"));
-        assert!(!policy.allows_start_service("org.example.Other"));
-        assert!(!policy.allows_start_service(":1.42"));
+        policy.add_activation_start(ActivationRule::new(namespace, None).unwrap());
+        assert!(policy.allows_activation_start("org.example.Firefox", "session"));
+        assert!(policy.allows_activation_start("org.example.Firefox.profile_1", "session"));
+        assert!(!policy.allows_activation_start("org.example.Firefox2", "session"));
+        assert!(!policy.allows_activation_start("org.example.Other", "session"));
+        assert!(!policy.allows_activation_start(":1.42", "session"));
         let namespace_request = request(
             100,
             "StartServiceByName",
@@ -1054,6 +1068,59 @@ mod tests {
             ),
             ManagementDecision::InvalidRequest
         );
+    }
+
+    #[test]
+    fn activation_start_and_list_rules_are_independent_and_backend_scoped() {
+        let namespace = NamePattern::new(NamePatternKind::Namespace, "org.example.Helper").unwrap();
+        let exact = NamePattern::new(NamePatternKind::Exact, "org.example.Visible").unwrap();
+        let mut policy = Policy::new();
+        let start = ActivationRule::new(namespace, Some(String::from("host"))).unwrap();
+        let list = ActivationRule::new(exact, Some(String::from("container"))).unwrap();
+        policy.add_activation_start(start.clone());
+        policy.add_activation_start(start);
+        policy.add_activation_list(list.clone());
+        policy.add_activation_list(list);
+
+        assert!(policy.allows_activation_start("org.example.Helper", "host"));
+        assert!(policy.allows_activation_start("org.example.Helper.Child", "host"));
+        assert!(!policy.allows_activation_start("org.example.Helper2", "host"));
+        assert!(!policy.allows_activation_start("org.example.Helper", "container"));
+        assert!(policy.allows_activation_list("org.example.Visible", "container"));
+        assert!(!policy.allows_activation_list("org.example.Visible", "host"));
+        assert!(!policy.allows_activation_start("org.example.Visible", "container"));
+        assert!(!policy.allows_activation_list("org.example.Helper", "host"));
+        assert_eq!(
+            policy.filter_activatable_names(
+                [
+                    "org.example.Visible",
+                    "org.example.Visible",
+                    "org.example.Helper",
+                ],
+                "container",
+            ),
+            vec![String::from("org.example.Visible")]
+        );
+
+        let router = Router::new(
+            [String::from("host"), String::from("container")],
+            Some(String::from("host")),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(policy.validate_activation_backends(&router).is_ok());
+        let invalid = ActivationRule::new(
+            NamePattern::new(NamePatternKind::Exact, "org.example.Missing").unwrap(),
+            Some(String::from("missing")),
+        )
+        .unwrap();
+        policy.add_activation_list(invalid);
+        assert!(matches!(
+            policy.validate_activation_backends(&router),
+            Err(PolicyError::UnknownBackend(name)) if name == "missing"
+        ));
     }
 
     #[test]

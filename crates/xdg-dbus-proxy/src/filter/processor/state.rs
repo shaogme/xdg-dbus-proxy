@@ -76,6 +76,7 @@ pub(crate) struct ExpiredReplies {
 
 pub(super) struct CallRouteContext {
     pub(super) route: StdResult<RouteTarget, RouteError>,
+    pub(super) activation_allowed: bool,
     pub(super) broad_access: bool,
     pub(super) matching_rules: Vec<(String, MessageRule)>,
 }

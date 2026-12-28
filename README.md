@@ -126,24 +126,35 @@ name ownership operations:
 | `TALK` | Adds ordinary calls and signals, subject to applicable message checks. |
 | `OWN` | Adds name ownership operations. |
 
-`StartServiceByName` is controlled separately by exact well-known names or
-dot-delimited namespaces in `policy.start_services` or repeatable
-`--start-service=NAME` options. The CLI accepts `NAME.*` for a namespace.
-`TALK` does not authorize starting a service, and a start-service entry does
-not allow ordinary methods or signals. For a Portal that may start but should
-not receive general access, use:
+Service activation has independent `start` and `list` permissions. `start`
+controls `StartServiceByName` and method calls that would start an unowned
+well-known name. Those calls also need ordinary `TALK` or `calls` permission.
+Calls to an owned service need only ordinary call permission. `list` controls
+which names appear in `ListActivatableNames`; it does not grant start or call
+permission, and `SEE` does not affect that list. Both permissions default to
+empty. The CLI accepts repeatable `--activation-start=NAME` and
+`--activation-list=NAME` options; `NAME.*` selects a namespace.
+
+For a Portal that clients may start and call only through one method, use:
 
 ```json
 "policy": {
-  "start_services": [
-    { "kind": "exact", "base": "org.freedesktop.portal.Desktop" },
-    { "kind": "namespace", "base": "org.example.Firefox" }
-  ]
+  "activation": {
+    "start": [
+      { "kind": "exact", "base": "org.freedesktop.portal.Desktop", "backend": "session" }
+    ],
+    "list": [
+      { "kind": "exact", "base": "org.freedesktop.portal.Desktop", "backend": "session" }
+    ]
+  }
 }
 ```
 
 The namespace selector also matches its base name and names separated from
-the base by a dot, such as `org.example.Firefox.profile_1`.
+the base by a dot, such as `org.example.Firefox.profile_1`. The optional
+`backend` selector must name a configured backend; omit it to match every
+backend. An explicit `null` is rejected. Rules match the client-visible name
+before alias rewriting.
 
 Add a narrow `calls` rule only when the client needs a specific Portal method.
 For aliases, list the client-visible name.

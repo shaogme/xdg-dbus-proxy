@@ -1,12 +1,13 @@
-use dbus_wire::{Header, MatchMessage, MatchRule, MessageKind};
+use dbus_wire::{Header, MatchMessage, MessageKind};
 
 use super::{
     AccessLevel, BroadcastRule, BusManagementCall, InboundRule, ManagementDecision, MessageRule,
     PolicyContext, PolicyError, SessionPolicyState,
+    management_policy::{ManagementCallContext, ManagementPolicy},
     pid_policy::PidPolicyMatcher,
-    validation::{NamedAuthorization, RuleValidation},
+    validation::RuleValidation,
 };
-use crate::{NamePattern, PolicyNameSelector, Router};
+use crate::{ActivationRule, NamePattern, PolicyNameSelector, Router};
 
 const BUS_NAME: &str = "org.freedesktop.DBus";
 const BUS_INTERFACE: &str = "org.freedesktop.DBus";
@@ -16,8 +17,7 @@ const BUS_PATH: &str = "/org/freedesktop/DBus";
 pub struct Policy {
     see: Vec<PolicyNameSelector>,
     talk: Vec<PolicyNameSelector>,
-    own: Vec<NamePattern>,
-    start_services: Vec<NamePattern>,
+    management: ManagementPolicy,
     calls: Vec<MessageRule>,
     broadcasts: Vec<BroadcastRule>,
     callbacks: Vec<InboundRule>,
@@ -38,7 +38,7 @@ impl Policy {
     }
 
     pub(super) fn own_patterns(&self) -> &[NamePattern] {
-        &self.own
+        self.management.own_patterns()
     }
 
     pub(super) fn call_rules(&self) -> &[MessageRule] {
@@ -75,24 +75,35 @@ impl Policy {
     }
 
     pub fn add_own(&mut self, pattern: NamePattern) -> Result<(), PolicyError> {
-        if !self.own.contains(&pattern) {
-            self.own.push(pattern);
-        }
-        Ok(())
+        self.management.add_own(pattern)
     }
 
-    pub fn add_start_service(&mut self, pattern: NamePattern) {
-        if !self.start_services.contains(&pattern) {
-            self.start_services.push(pattern);
-        }
+    pub fn add_activation_start(&mut self, rule: ActivationRule) {
+        self.management.add_activation_start(rule);
     }
 
-    pub fn allows_start_service(&self, name: &str) -> bool {
-        Header::is_valid_well_known_name(name)
-            && self
-                .start_services
-                .iter()
-                .any(|pattern| pattern.matches(name))
+    pub fn add_activation_list(&mut self, rule: ActivationRule) {
+        self.management.add_activation_list(rule);
+    }
+
+    pub fn allows_activation_start(&self, name: &str, backend: &str) -> bool {
+        self.management.allows_activation_start(name, backend)
+    }
+
+    pub fn allows_activation_list(&self, name: &str, backend: &str) -> bool {
+        self.management.allows_activation_list(name, backend)
+    }
+
+    pub fn validate_activation_backends(&self, router: &Router) -> Result<(), PolicyError> {
+        self.management.validate_activation_backends(router)
+    }
+
+    pub fn filter_activatable_names<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+        backend: &str,
+    ) -> Vec<String> {
+        self.management.filter_activatable_names(names, backend)
     }
 
     pub fn add_call_rule(&mut self, rule: MessageRule) {
@@ -151,7 +162,7 @@ impl Policy {
         )
     }
 
-    fn access_level_for_session(
+    pub(super) fn access_level_for_session(
         &self,
         name: &str,
         context: PolicyContext<'_>,
@@ -462,145 +473,13 @@ impl Policy {
         session: &mut SessionPolicyState,
         context: PolicyContext<'_>,
     ) -> ManagementDecision {
-        if header.kind() != MessageKind::MethodCall
-            || header
-                .interface()
-                .is_some_and(|interface| interface != BUS_INTERFACE)
-            || header.path() != Some(BUS_PATH)
-            || header.member() != Some(call.member())
-            || header.signature() != call.input_signature()
-            || header
-                .destination()
-                .is_some_and(|destination| destination != BUS_NAME)
-        {
-            return ManagementDecision::Deny;
-        }
-        match call.member() {
-            "Hello" => {
-                if !RuleValidation::has_signature(call.input_signature(), "")
-                    || call.first_string().is_some()
-                {
-                    return ManagementDecision::InvalidRequest;
-                }
-                if !session.receive_hello() {
-                    return ManagementDecision::Deny;
-                }
-                RuleValidation::forward("s")
-            }
-            "AddMatch" => {
-                if !RuleValidation::has_signature(call.input_signature(), "s") {
-                    return ManagementDecision::InvalidRequest;
-                }
-                let Some(source) = call.first_string() else {
-                    return ManagementDecision::InvalidRequest;
-                };
-                match MatchRule::parse(source) {
-                    Ok(_) => RuleValidation::forward(""),
-                    Err(_) => ManagementDecision::InvalidMatchRule,
-                }
-            }
-            "RemoveMatch" => {
-                if !RuleValidation::has_signature(call.input_signature(), "s") {
-                    return ManagementDecision::InvalidRequest;
-                }
-                let Some(source) = call.first_string() else {
-                    return ManagementDecision::InvalidRequest;
-                };
-                let Ok(rule) = MatchRule::parse(source) else {
-                    return ManagementDecision::InvalidMatchRule;
-                };
-                if !session.has_subscription(&rule) {
-                    return ManagementDecision::Deny;
-                }
-                RuleValidation::forward("")
-            }
-            "GetId"
-                if RuleValidation::has_signature(call.input_signature(), "")
-                    && call.first_string().is_none() =>
-            {
-                RuleValidation::forward("s")
-            }
-            "ListNames" | "ListActivatableNames"
-                if RuleValidation::has_signature(call.input_signature(), "")
-                    && call.first_string().is_none() =>
-            {
-                RuleValidation::forward("as")
-            }
-            "GetNameOwner" => self.authorize_named(
-                call,
-                session,
-                context,
-                NamedAuthorization {
-                    input_signature: "s",
-                    output_signature: "s",
-                    required_level: AccessLevel::See,
-                    hidden_decision: ManagementDecision::SyntheticNameNotFound,
-                },
-            ),
-            "NameHasOwner" => self.authorize_named(
-                call,
-                session,
-                context,
-                NamedAuthorization {
-                    input_signature: "s",
-                    output_signature: "b",
-                    required_level: AccessLevel::See,
-                    hidden_decision: ManagementDecision::SyntheticNameHasNoOwner,
-                },
-            ),
-            "RequestName" | "ReleaseName" => RuleValidation::authorize_ownership_request(
-                &self.own,
-                call,
-                PidPolicyMatcher::namespace_requester_process_id(context),
-            ),
-            "ListQueuedOwners" => self.authorize_named(
-                call,
-                session,
-                context,
-                NamedAuthorization {
-                    input_signature: "s",
-                    output_signature: "as",
-                    required_level: AccessLevel::See,
-                    hidden_decision: ManagementDecision::Deny,
-                },
-            ),
-            "StartServiceByName" => self.authorize_start_service(call),
-            "GetConnectionUnixProcessID" | "GetConnectionUnixUser" => self.authorize_named(
-                call,
-                session,
-                context,
-                NamedAuthorization {
-                    input_signature: "s",
-                    output_signature: "u",
-                    required_level: AccessLevel::See,
-                    hidden_decision: ManagementDecision::Deny,
-                },
-            ),
-            "GetConnectionCredentials" => self.authorize_named(
-                call,
-                session,
-                context,
-                NamedAuthorization {
-                    input_signature: "s",
-                    output_signature: "a{sv}",
-                    required_level: AccessLevel::See,
-                    hidden_decision: ManagementDecision::Deny,
-                },
-            ),
-            "GetConnectionSELinuxSecurityContext" | "GetAdtAuditSessionData" => self
-                .authorize_named(
-                    call,
-                    session,
-                    context,
-                    NamedAuthorization {
-                        input_signature: "s",
-                        output_signature: "ay",
-                        required_level: AccessLevel::See,
-                        hidden_decision: ManagementDecision::Deny,
-                    },
-                ),
-            _ => ManagementDecision::Deny,
-        }
+        self.management.authorize_call(ManagementCallContext {
+            policy: self,
+            header,
+            call,
+            session,
+            context,
+        })
     }
 
     fn direct_level_for(
@@ -739,63 +618,5 @@ impl Policy {
                 )
             })
         })
-    }
-
-    fn authorize_named(
-        &self,
-        call: &BusManagementCall,
-        session: &SessionPolicyState,
-        context: PolicyContext<'_>,
-        authorization: NamedAuthorization,
-    ) -> ManagementDecision {
-        if !RuleValidation::has_signature(call.input_signature(), authorization.input_signature) {
-            return ManagementDecision::InvalidRequest;
-        }
-        let Some(name) = call.first_string() else {
-            return ManagementDecision::InvalidRequest;
-        };
-        if !RuleValidation::valid_bus_name(name) {
-            return ManagementDecision::InvalidRequest;
-        }
-        let level = if authorization.required_level == AccessLevel::See {
-            self.level_for_session(name, context, session)
-        } else {
-            self.access_level_for_session(name, context, session)
-        };
-        if level.is_some_and(|level| level >= authorization.required_level) {
-            RuleValidation::forward(authorization.output_signature)
-        } else {
-            authorization.hidden_decision
-        }
-    }
-
-    fn authorize_start_service(&self, call: &BusManagementCall) -> ManagementDecision {
-        if !RuleValidation::has_signature(call.input_signature(), "su") {
-            return ManagementDecision::InvalidRequest;
-        }
-        let Some(name) = call.first_string() else {
-            return ManagementDecision::InvalidRequest;
-        };
-        if !Header::is_valid_well_known_name(name) || !self.allows_start_service(name) {
-            return ManagementDecision::Deny;
-        }
-        RuleValidation::forward("u")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{NamePattern, NamePatternKind};
-
-    use super::Policy;
-
-    #[test]
-    fn start_service_patterns_are_deduplicated() {
-        let pattern = NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap();
-        let mut policy = Policy::new();
-        policy.add_start_service(pattern.clone());
-        policy.add_start_service(pattern);
-
-        assert_eq!(policy.start_services.len(), 1);
     }
 }
