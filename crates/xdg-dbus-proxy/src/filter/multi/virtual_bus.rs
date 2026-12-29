@@ -15,6 +15,13 @@ use dbus_wire::{BodyValue, Frame, Header, MatchRule, MessageBuilder, MessageKind
 use proxy_policy::{NameOwnerChange, PolicyContext, Router, UniqueNameMap};
 use proxy_runtime::VirtualBusView;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum HelloBackendState {
+    WaitingForHello,
+    WaitingForTracker,
+    Failed,
+}
+
 pub(super) enum VirtualManagementCall {
     ListNames(Header),
     GetNameOwner { request: Header, name: String },
@@ -202,6 +209,8 @@ impl VirtualBusState {
                 let backend_name = &context.backend_names[backend_index];
                 let policy_context = PolicyContext {
                     owners: &owners,
+                    peers: None,
+                    endpoint: None,
                     client_unique_name: processor.client_unique_name(),
                     client_host_process_id: processor.client_host_process_id(),
                     client_namespace_process_id: processor.client_namespace_process_id(),
@@ -660,7 +669,8 @@ mod tests {
 
     use dbus_wire::{ByteOrder, Frame, MessageBuilder, MessageKind};
     use proxy_policy::{
-        ActivationRule, AliasSpec, NamePattern, NamePatternKind, Policy, Router, SharedOwnerTracker,
+        ActivationRule, AliasSpec, NamePattern, NamePatternKind, PeerRegistry, Policy, Router,
+        SharedOwnerTracker,
     };
 
     use super::{VirtualBusContext, VirtualBusState};
@@ -767,6 +777,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(8).expect("valid owner tracker"),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .expect("valid filter processor");
         let processors = [processor];

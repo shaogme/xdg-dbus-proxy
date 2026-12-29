@@ -8,6 +8,8 @@ use proxy_policy::{
 fn context(owners: &OwnerTracker) -> PolicyContext<'_> {
     PolicyContext {
         owners,
+        peers: None,
+        endpoint: None,
         client_unique_name: None,
         client_host_process_id: None,
         client_namespace_process_id: None,
@@ -65,6 +67,8 @@ fn client_context_with_pids<'a>(
 ) -> PolicyContext<'a> {
     PolicyContext {
         owners,
+        peers: None,
+        endpoint: None,
         client_unique_name,
         client_host_process_id: client_process_ids.host,
         client_namespace_process_id: client_process_ids.namespace,
@@ -256,6 +260,8 @@ fn aliases_use_the_pid_from_their_source_owner_on_the_target_backend() {
         .unwrap();
     let host_context = PolicyContext {
         owners: &owners,
+        peers: None,
+        endpoint: None,
         client_unique_name: None,
         client_host_process_id: None,
         client_namespace_process_id: None,

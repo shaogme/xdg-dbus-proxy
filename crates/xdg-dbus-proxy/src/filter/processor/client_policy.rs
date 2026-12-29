@@ -22,6 +22,7 @@ pub(super) struct CallPolicyContext<'a> {
     pub(super) activation_allowed: bool,
     pub(super) broad_access: bool,
     pub(super) matching_rules: Vec<(String, MessageRule)>,
+    pub(super) peer_message: Option<bool>,
 }
 
 pub(super) struct SyntheticCallReply {
@@ -74,15 +75,19 @@ impl ClientCallPolicy {
         router: &Router,
         destination: &str,
         owners: &OwnerTracker,
+        backend: &str,
     ) -> Result<RouteTarget, RouteError> {
-        match router.route(Some(destination)) {
-            Err(RouteError::UniqueNameNotMapped(_)) if owners.owner_of(destination).is_some() => {
-                let mut target = router.route(None)?;
-                target.destination = Some(destination.to_owned());
-                Ok(target)
-            }
-            result => result,
+        if Header::is_valid_unique_name(destination) {
+            return if owners.snapshot_complete() && owners.owner_of(destination).is_some() {
+                Ok(RouteTarget {
+                    backend: backend.to_owned(),
+                    destination: Some(destination.to_owned()),
+                })
+            } else {
+                Err(RouteError::UniqueNameNotMapped(destination.to_owned()))
+            };
         }
+        router.route(Some(destination))
     }
 
     pub(super) fn policy_names_for_destination(
@@ -151,7 +156,9 @@ impl ClientCallPolicy {
                 synthetic: None,
             };
         }
-        let mut reason = if context.broad_access {
+        let mut reason = if context.peer_message.is_some() {
+            PolicyLogReason::PeerMessagePolicy
+        } else if context.broad_access {
             PolicyLogReason::BroadTalkAccess
         } else if context.matching_rules.is_empty() {
             PolicyLogReason::NoMatchingCallRule
@@ -159,7 +166,9 @@ impl ClientCallPolicy {
             PolicyLogReason::MatchingCallRule
         };
         let mut synthetic = None;
-        let permitted = if context.broad_access {
+        let permitted = if let Some(allowed) = context.peer_message {
+            allowed
+        } else if context.broad_access {
             true
         } else if context.matching_rules.is_empty() {
             false

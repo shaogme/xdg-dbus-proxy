@@ -89,13 +89,11 @@ zero, leading zeros, and overflow are invalid. The item ID must contain one or
 more ASCII decimal digits. It may have leading zeros and is not converted to an
 integer. Extra fields are invalid. Route and deny rules use this shape without
 querying an owner, so routing can happen before a service starts. Access,
-client-call, and backend-broadcast rules, plus backend callback and
-unicast-signal sender selectors,
+client-call, backend-broadcast, and inbound sender selectors,
 compare the name PID with the resolved owner-side PID. The current client's
 names use the accepted socket's host-visible PID; other owners use the PID
-recorded by the backend owner tracker. Callback and unicast-signal destination
-selectors first require the selected backend to confirm that the name belongs
-to this client,
+recorded by the backend owner tracker. Backend inbound destinations first
+require the selected backend to confirm that the name belongs to this client;
 then compare the visible name PID with the client's namespace PID from `NSpid`.
 Missing or zero namespace PID data fails closed without a host-PID fallback.
 Exact, namespace, and unique destination selectors do not use PID data. Aliases
@@ -104,14 +102,15 @@ backend.
 
 The old CLI form `BASE-*` is rejected; use `BASE-*-*`. In JSON, change the
 name-pattern kind from `pid_suffix` to `pid_id` and keep top-level
-`"version": 1`.
+`"version": 1`. Move `backend_callbacks` and `backend_unicast_signals` to
+`policy.inbound.backend.method_calls` and
+`policy.inbound.backend.unicast_signals`. The configuration version remains 1.
 
 Patterns do not match unique names such as `:1.42`. Policy selectors also
 accept `:*`, which matches every valid unique name. It is accepted only by
 `--see`, `--talk`, `--client-call`, and `--backend-broadcast-signal`; `--own`
 remains limited to well-known name patterns. In JSON, `{ "kind": "unique" }` is also accepted
-for callback and unicast-signal sender selectors, and separately for their
-client destination selector. The selector is policy syntax and is never
+for inbound sender and destination selectors. The selector is policy syntax and is never
 treated as a D-Bus name or route destination. In a multi-backend proxy, sender
 selectors match names from the backend currently being checked.
 
@@ -150,17 +149,27 @@ Backend-initiated method calls and unicast signals can target the client's
 backend unique name or a well-known name currently owned by the client on that
 backend. The proxy checks target ownership separately from sender access. An
 explicit sender `TALK` grant authorizes either message type. Otherwise a
-matching JSON `backend_callbacks` or `backend_unicast_signals` rule authorizes
-only that message type. Unknown or transferred ownership is denied, and owner-dependent
-checks fail closed while an owner snapshot is pending or has failed.
+matching JSON `inbound.backend.method_calls` or
+`inbound.backend.unicast_signals` rule authorizes only that message type.
+Unknown or transferred ownership is denied, and owner-dependent checks fail
+closed while an owner snapshot is pending or has failed.
+
+Clients connected through one filtered listener can also send directed method
+calls and signals to each other on the same backend. A unique destination
+returned by `GetNameOwner` resolves to the owning connection. These messages
+must match `policy.inbound.peer.method_calls` or
+`policy.inbound.peer.unicast_signals`; TALK and ordinary backend rules do not
+bypass a peer rule. Both endpoints must be active clients on this listener and
+backend. Rules require sender, destination, interface, and member, with
+optional path and exact message signature.
 
 `client_calls` and `backend_broadcast_signals` grant narrower permissions. A rule's name
 and each configured method, path, interface, or member field must match.
 Repeating a rule option adds an alternative.
 
-JSON `backend_callbacks` rules authorize backend method calls addressed to the
-current client. `backend_unicast_signals` rules authorize backend signals with
-a destination.
+JSON `inbound.backend.method_calls` rules authorize ordinary backend method
+calls addressed to the current client. `inbound.backend.unicast_signals` rules
+authorize ordinary backend signals with a destination.
 Each rule requires `sender`, `destination`, `interface`, and `member`; `path`
 is optional. All fields match together, and rules within an array are
 alternatives. Sender selectors have the same exact, namespace, PID-ID, and
@@ -169,6 +178,13 @@ or PID-ID well-known-name patterns, or `{ "kind": "unique" }` for the current
 client's backend unique name. Well-known destinations must belong to the
 client on the current backend, and the client-visible alias is used for
 pattern matching. These rules do not authorize broadcast signals.
+
+`policy.inbound.peer` has the same `method_calls` and `unicast_signals` arrays.
+Each peer rule has required `sender`, `destination`, `interface`, and `member`
+selectors, with optional `path` and `signature`. Endpoint names use the current
+owner snapshot and aliases. Unknown unique names, owner transfers, incomplete
+snapshots, inactive peers, and peers on another backend fail closed. OWN does
+not authorize peer traffic.
 
 ### Legacy call and broadcast rule syntax
 
@@ -317,11 +333,11 @@ Each route has a `name` pattern and a `backend` identifier:
 Name-pattern kinds are `exact`, `namespace`, and `pid_id`. Namespace patterns
 match the base and dotted descendants. `pid_id` patterns match exactly
 `BASE-PID-ID`, with a canonical positive `u32` PID and a nonempty ASCII decimal
-ID. Route and deny patterns use this shape alone. Access, call, and broadcast
-rules, plus callback and unicast-signal sender selectors, compare the PID with
+ID. Route and deny patterns use this shape alone. Access, call, broadcast,
+and inbound sender selectors compare the PID with
 the resolved owner-side PID: the accepted socket's host-visible PID for the
 current client, and the backend owner tracker's PID for other owners. For a
-callback or unicast-signal well-known destination, the selected backend must
+backend inbound well-known destination, the selected backend must
 confirm that
 the source name belongs to the current client, then the PID is compared with
 the client's namespace PID from trusted `NSpid` data. Missing or zero
@@ -361,8 +377,9 @@ connected to the local listener, and `backend` is the D-Bus bus reached by the
 proxy.
 
 The `policy` object may contain `see`, `talk`, `activation`, `own`,
-`client_calls`, `client_broadcast_signals`, `backend_broadcast_signals`,
-`backend_callbacks`, and `backend_unicast_signals`. The optional `activation`
+`client_calls`, `client_broadcast_signals`, `backend_broadcast_signals`, and
+`inbound`. The optional `inbound` object contains `backend` and `peer` groups;
+each group has `method_calls` and `unicast_signals` arrays. The optional `activation`
 object contains independent `start` and `list` arrays. Each selector has
 `kind` set to `exact` or `namespace`, a well-known `base`, and an optional
 configured `backend`. PID-ID patterns and unique names are not accepted.

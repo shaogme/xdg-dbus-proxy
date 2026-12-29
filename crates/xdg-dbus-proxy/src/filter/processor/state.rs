@@ -3,7 +3,8 @@ use std::{result::Result as StdResult, time::Duration};
 use crate::logging::LogHandle;
 use dbus_wire::MatchRule;
 use proxy_policy::{
-    MessageRule, Policy, RouteError, RouteTarget, Router, SessionPolicyState, SharedOwnerTracker,
+    MessageRule, PeerRegistry, Policy, RouteError, RouteTarget, Router, SessionPolicyState,
+    SharedOwnerTracker,
 };
 use proxy_runtime::DynamicPolicyConfig;
 use proxy_transport::FrameDirection;
@@ -79,6 +80,7 @@ pub(super) struct CallRouteContext {
     pub(super) activation_allowed: bool,
     pub(super) broad_access: bool,
     pub(super) matching_rules: Vec<(String, MessageRule)>,
+    pub(super) peer_message: Option<bool>,
 }
 
 pub(crate) struct FilterProcessorOptions {
@@ -94,4 +96,6 @@ pub(crate) struct FilterProcessorOptions {
     pub(crate) session_id: u64,
     pub(crate) logger: LogHandle,
     pub(crate) owners: SharedOwnerTracker,
+    pub(crate) peers: PeerRegistry,
+    pub(crate) client_virtual_unique_name: Option<String>,
 }

@@ -7,13 +7,13 @@ mod validation;
 
 pub use message::{
     BroadcastRule, BusManagementCall, ClientBroadcastSignalRule, ClientDestinationSelector,
-    InboundRule, MessageRule,
+    EndpointIdentity, InboundRule, MessageRule, PeerMessageRule,
 };
 pub use policy::Policy;
 pub use session::SessionPolicyState;
 pub use validation::{AccessLevel, ManagementDecision};
 
-use crate::{OwnerTracker, Router};
+use crate::{OwnerTracker, PeerRegistry, Router};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PolicyError {
@@ -23,12 +23,15 @@ pub enum PolicyError {
     InvalidPeerName,
     DuplicateArgumentIndex,
     InvalidReturnSignature,
+    InvalidMessageSignature,
     UnknownBackend(String),
 }
 
 #[derive(Clone, Copy)]
 pub struct PolicyContext<'a> {
     pub owners: &'a OwnerTracker,
+    pub peers: Option<&'a PeerRegistry>,
+    pub endpoint: Option<&'a EndpointIdentity>,
     pub client_unique_name: Option<&'a str>,
     pub client_host_process_id: Option<u32>,
     pub client_namespace_process_id: Option<u32>,
@@ -42,9 +45,10 @@ mod tests {
 
     use crate::{
         AccessLevel, ActivationRule, AliasSpec, BroadcastRule, BusManagementCall,
-        ClientBroadcastSignalRule, ClientDestinationSelector, InboundRule, ManagementDecision,
-        MessageRule, NamePattern, NamePatternKind, OwnerTracker, PathPattern, PathPatternKind,
-        Policy, PolicyContext, PolicyError, PolicyNameSelector, Router, SessionPolicyState,
+        ClientBroadcastSignalRule, ClientDestinationSelector, EndpointIdentity, InboundRule,
+        ManagementDecision, MessageRule, NameOwnerChange, NamePattern, NamePatternKind,
+        OwnerTracker, PathPattern, PathPatternKind, PeerMessageRule, PeerRegistry, Policy,
+        PolicyContext, PolicyError, PolicyNameSelector, Router, SessionPolicyState,
     };
 
     const TEST_BUS_NAME: &str = "org.freedesktop.DBus";
@@ -62,6 +66,8 @@ mod tests {
     fn context<'a>(owners: &'a OwnerTracker) -> PolicyContext<'a> {
         PolicyContext {
             owners,
+            peers: None,
+            endpoint: None,
             client_unique_name: None,
             client_host_process_id: None,
             client_namespace_process_id: None,
@@ -89,6 +95,78 @@ mod tests {
                 .unwrap(),
             1024,
         )
+        .unwrap()
+    }
+
+    fn peer_frame(kind: MessageKind, destination: &str, member: &str, signature: &str) -> Frame {
+        let body = match signature {
+            "s" => MessageBuilder::encode_string("payload", ByteOrder::Little).unwrap(),
+            "u" => vec![0; 4],
+            "uu" => vec![0; 8],
+            _ => Vec::new(),
+        };
+        Frame::parse(
+            MessageBuilder::new(kind, 120, ByteOrder::Little)
+                .path("/org/example/Launcher")
+                .interface("org.example.Launcher1")
+                .member(member)
+                .destination(destination)
+                .signature(signature)
+                .body(body)
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap()
+    }
+
+    fn peer_owners() -> OwnerTracker {
+        let mut owners = OwnerTracker::new(16).unwrap();
+        owners.begin_snapshot().unwrap();
+        owners
+            .apply_snapshot([
+                (String::from(":1.10"), String::from(":1.10")),
+                (String::from("org.example.Launcher"), String::from(":1.10")),
+                (String::from(":1.11"), String::from(":1.11")),
+                (String::from("org.example.Client"), String::from(":1.11")),
+                (String::from(":1.12"), String::from(":1.12")),
+                (String::from("org.example.External"), String::from(":1.12")),
+            ])
+            .unwrap();
+        owners
+    }
+
+    fn peer_context<'a>(
+        owners: &'a OwnerTracker,
+        peers: &'a PeerRegistry,
+        endpoint: &'a EndpointIdentity,
+        client_unique_name: &'a str,
+        backend: &'a str,
+    ) -> PolicyContext<'a> {
+        PolicyContext {
+            owners,
+            peers: Some(peers),
+            endpoint: Some(endpoint),
+            client_unique_name: Some(client_unique_name),
+            client_host_process_id: None,
+            client_namespace_process_id: None,
+            router: None,
+            backend: Some(backend),
+        }
+    }
+
+    fn launcher_peer_rule() -> PeerMessageRule {
+        PeerMessageRule::new(
+            PolicyNameSelector::Unique,
+            ClientDestinationSelector::WellKnown(
+                NamePattern::new(NamePatternKind::Exact, "org.example.Launcher").unwrap(),
+            ),
+            Some(PathPattern::new(PathPatternKind::Exact, "/org/example/Launcher").unwrap()),
+            "org.example.Launcher1",
+            "Launch",
+        )
+        .unwrap()
+        .with_signature(Some(String::from("s")))
         .unwrap()
     }
 
@@ -527,6 +605,8 @@ mod tests {
         owners.record_process_id(":1.42", 77);
         let context = PolicyContext {
             owners: &owners,
+            peers: None,
+            endpoint: None,
             client_unique_name: Some(":1.10"),
             client_host_process_id: Some(4100),
             client_namespace_process_id: Some(42),
@@ -590,7 +670,7 @@ mod tests {
             member: String::from("Changed"),
         });
         let mut policy = Policy::new();
-        policy.add_backend_callback_rule(callback_rule);
+        policy.add_backend_method_call_rule(callback_rule);
         assert!(policy.allows_backend_inbound(callback.header(), context));
         assert!(!policy.allows_backend_inbound(host_pid_callback.header(), context));
         assert!(!policy.allows_backend_inbound(other_owner_callback.header(), context));
@@ -677,6 +757,8 @@ mod tests {
         owners.record_process_id(":1.10", 4100);
         let context = PolicyContext {
             owners: &owners,
+            peers: None,
+            endpoint: None,
             client_unique_name: Some(":1.10"),
             client_host_process_id: Some(4100),
             client_namespace_process_id: Some(42),
@@ -750,7 +832,7 @@ mod tests {
         )
         .unwrap();
         let mut callback_policy = Policy::new();
-        callback_policy.add_backend_callback_rule(callback_rule);
+        callback_policy.add_backend_method_call_rule(callback_rule);
         let mut signal_policy = Policy::new();
         signal_policy.add_backend_unicast_signal_rule(signal_rule);
 
@@ -812,18 +894,18 @@ mod tests {
         )
         .unwrap();
         let mut exact_policy = Policy::new();
-        exact_policy.add_backend_callback_rule(exact_rule);
+        exact_policy.add_backend_method_call_rule(exact_rule);
         assert!(
             exact_policy.allows_backend_inbound(host_pid_callback.header(), unavailable_context)
         );
         let mut namespace_policy = Policy::new();
-        namespace_policy.add_backend_callback_rule(namespace_rule);
+        namespace_policy.add_backend_method_call_rule(namespace_rule);
         assert!(
             namespace_policy
                 .allows_backend_inbound(namespace_callback.header(), unavailable_context)
         );
         let mut unique_policy = Policy::new();
-        unique_policy.add_backend_callback_rule(unique_rule);
+        unique_policy.add_backend_method_call_rule(unique_rule);
         assert!(unique_policy.allows_backend_inbound(unique_frame.header(), unavailable_context));
     }
 
@@ -866,7 +948,7 @@ mod tests {
             member: String::from("Notify"),
         });
         let mut policy = Policy::new();
-        policy.add_backend_callback_rule(rule.clone());
+        policy.add_backend_method_call_rule(rule.clone());
         assert!(policy.allows_backend_inbound(callback.header(), context));
 
         owners.begin_snapshot().unwrap();
@@ -890,7 +972,7 @@ mod tests {
         )
         .unwrap();
         let mut direct_policy = Policy::new();
-        direct_policy.add_backend_callback_rule(direct_rule);
+        direct_policy.add_backend_method_call_rule(direct_rule);
         assert!(direct_policy.allows_backend_inbound(direct.header(), pending_context));
 
         owners
@@ -1506,5 +1588,225 @@ mod tests {
         session.forget_peer(":1.42");
 
         assert!(!session.knows_peer(":1.42"));
+    }
+
+    #[test]
+    fn peer_rules_match_well_known_and_unique_destinations_with_exact_headers() {
+        let owners = peer_owners();
+        let peers = PeerRegistry::new();
+        let _launcher = peers.register("host", ":1.10").unwrap();
+        let _client = peers.register("host", ":1.11").unwrap();
+        let sender = EndpointIdentity::resolve("host", ":1.11", None, &owners, None).unwrap();
+        let destination = EndpointIdentity::resolve("host", ":1.10", None, &owners, None).unwrap();
+        let context = peer_context(&owners, &peers, &sender, ":1.11", "host");
+        let mut policy = Policy::new();
+        policy.add_peer_method_call_rule(launcher_peer_rule());
+
+        for name in ["org.example.Launcher", ":1.10"] {
+            let frame = peer_frame(MessageKind::MethodCall, name, "Launch", "s");
+            assert!(policy.allows_peer_message(&sender, &destination, frame.header(), context));
+        }
+
+        for frame in [
+            peer_frame(MessageKind::MethodCall, ":1.10", "Start", "s"),
+            peer_frame(MessageKind::MethodCall, ":1.10", "Launch", "u"),
+            Frame::parse(
+                MessageBuilder::new(MessageKind::MethodCall, 121, ByteOrder::Little)
+                    .path("/org/example/Other")
+                    .interface("org.example.Launcher1")
+                    .member("Launch")
+                    .destination(":1.10")
+                    .signature("s")
+                    .body(MessageBuilder::encode_string("payload", ByteOrder::Little).unwrap())
+                    .build()
+                    .unwrap(),
+                1024,
+            )
+            .unwrap(),
+            Frame::parse(
+                MessageBuilder::new(MessageKind::MethodCall, 122, ByteOrder::Little)
+                    .path("/org/example/Launcher")
+                    .interface("org.example.Other1")
+                    .member("Launch")
+                    .destination(":1.10")
+                    .signature("s")
+                    .body(MessageBuilder::encode_string("payload", ByteOrder::Little).unwrap())
+                    .build()
+                    .unwrap(),
+                1024,
+            )
+            .unwrap(),
+        ] {
+            assert!(!policy.allows_peer_message(&sender, &destination, frame.header(), context));
+        }
+    }
+
+    #[test]
+    fn peer_rules_fail_closed_for_owner_transfer_incomplete_snapshot_scope_and_backend() {
+        let mut owners = peer_owners();
+        let peers = PeerRegistry::new();
+        let isolated_peers = PeerRegistry::new();
+        let _launcher = peers.register("host", ":1.10").unwrap();
+        let _client = peers.register("host", ":1.11").unwrap();
+        let sender = EndpointIdentity::resolve("host", ":1.11", None, &owners, None).unwrap();
+        let destination = EndpointIdentity::resolve("host", ":1.10", None, &owners, None).unwrap();
+        let frame = peer_frame(
+            MessageKind::MethodCall,
+            "org.example.Launcher",
+            "Launch",
+            "s",
+        );
+        let mut policy = Policy::new();
+        policy.add_peer_method_call_rule(launcher_peer_rule());
+
+        let isolated = peer_context(&owners, &isolated_peers, &sender, ":1.11", "host");
+        assert!(!policy.allows_peer_message(&sender, &destination, frame.header(), isolated));
+        let wrong_backend = peer_context(&owners, &peers, &sender, ":1.11", "container");
+        assert!(!policy.allows_peer_message(&sender, &destination, frame.header(), wrong_backend));
+        assert!(
+            policy
+                .resolve_peer_endpoint(
+                    ":1.99",
+                    peer_context(&owners, &peers, &sender, ":1.11", "host")
+                )
+                .is_none()
+        );
+
+        owners
+            .observe_change(NameOwnerChange::new(
+                "org.example.Launcher",
+                Some(String::from(":1.10")),
+                Some(String::from(":1.12")),
+            ))
+            .unwrap();
+        let transferred_context = peer_context(&owners, &peers, &sender, ":1.11", "host");
+        assert!(
+            policy
+                .resolve_peer_endpoint("org.example.Launcher", transferred_context)
+                .is_none()
+        );
+        let transferred_destination =
+            EndpointIdentity::resolve("host", ":1.10", None, &owners, None).unwrap();
+        assert!(!policy.allows_peer_message(
+            &sender,
+            &transferred_destination,
+            frame.header(),
+            transferred_context
+        ));
+
+        owners.begin_snapshot().unwrap();
+        let incomplete = EndpointIdentity::resolve("host", ":1.11", None, &owners, None).unwrap();
+        let incomplete_context = peer_context(&owners, &peers, &incomplete, ":1.11", "host");
+        assert!(
+            policy
+                .resolve_peer_endpoint("org.example.Launcher", incomplete_context)
+                .is_none()
+        );
+        assert!(!policy.allows_peer_message(
+            &incomplete,
+            &destination,
+            frame.header(),
+            incomplete_context
+        ));
+    }
+
+    #[test]
+    fn registered_peer_messages_cannot_fall_back_to_talk_or_own() {
+        let owners = peer_owners();
+        let peers = PeerRegistry::new();
+        let _launcher = peers.register("host", ":1.10").unwrap();
+        let _client = peers.register("host", ":1.11").unwrap();
+        let destination = EndpointIdentity::resolve("host", ":1.10", None, &owners, None).unwrap();
+        let context = peer_context(&owners, &peers, &destination, ":1.10", "host");
+        let call = Frame::parse(
+            MessageBuilder::new(MessageKind::MethodCall, 130, ByteOrder::Little)
+                .path("/org/example/Launcher")
+                .interface("org.example.Launcher1")
+                .member("Launch")
+                .sender(":1.11")
+                .destination("org.example.Launcher")
+                .signature("s")
+                .body(MessageBuilder::encode_string("payload", ByteOrder::Little).unwrap())
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        let mut policy = Policy::new();
+        policy
+            .add_access(AccessLevel::Talk, PolicyNameSelector::Unique)
+            .unwrap();
+        policy
+            .add_own(NamePattern::new(NamePatternKind::Exact, "org.example.Launcher").unwrap())
+            .unwrap();
+        assert!(!policy.allows_backend_inbound(call.header(), context));
+
+        policy.add_peer_method_call_rule(launcher_peer_rule());
+        assert!(policy.allows_backend_inbound(call.header(), context));
+    }
+
+    #[test]
+    fn incomplete_owner_snapshot_cannot_fall_back_for_registered_peer_messages() {
+        let mut owners = peer_owners();
+        let peers = PeerRegistry::new();
+        let _launcher = peers.register("host", ":1.10").unwrap();
+        let _client = peers.register("host", ":1.11").unwrap();
+        owners.begin_snapshot().unwrap();
+
+        let sender = EndpointIdentity::resolve("host", ":1.11", None, &owners, None).unwrap();
+        let destination = EndpointIdentity::resolve("host", ":1.10", None, &owners, None).unwrap();
+        let context = peer_context(&owners, &peers, &destination, ":1.10", "host");
+        let call = inbound_frame(InboundFrameSpec {
+            serial: 131,
+            kind: MessageKind::MethodCall,
+            sender: String::from(":1.11"),
+            destination: String::from(":1.10"),
+            path: String::from("/org/example/Launcher"),
+            interface: String::from("org.example.Launcher1"),
+            member: String::from("Launch"),
+        });
+        let mut policy = Policy::new();
+        policy
+            .add_access(AccessLevel::Talk, PolicyNameSelector::Unique)
+            .unwrap();
+        policy.add_peer_method_call_rule(launcher_peer_rule());
+
+        assert!(policy.resolve_peer_endpoint(":1.11", context).is_some());
+        assert!(!policy.allows_peer_message(&sender, &destination, call.header(), context,));
+        assert!(!policy.allows_backend_inbound(call.header(), context));
+        assert!(!policy.allows_client_unicast_signal(":1.10", context));
+        assert!(!policy.allows_client_unicast_signal("org.example.Launcher", context));
+    }
+
+    #[test]
+    fn peer_unicast_signal_rules_match_direction_and_signature() {
+        let owners = peer_owners();
+        let peers = PeerRegistry::new();
+        let _launcher = peers.register("host", ":1.10").unwrap();
+        let _client = peers.register("host", ":1.11").unwrap();
+        let sender = EndpointIdentity::resolve("host", ":1.10", None, &owners, None).unwrap();
+        let destination = EndpointIdentity::resolve("host", ":1.11", None, &owners, None).unwrap();
+        let context = peer_context(&owners, &peers, &sender, ":1.10", "host");
+        let rule = PeerMessageRule::new(
+            NamePattern::new(NamePatternKind::Exact, "org.example.Launcher").unwrap(),
+            ClientDestinationSelector::Unique,
+            None,
+            "org.example.Launcher1",
+            "ProcessExited",
+        )
+        .unwrap()
+        .with_signature(Some(String::from("uu")))
+        .unwrap();
+        let mut policy = Policy::new();
+        policy.add_peer_unicast_signal_rule(rule);
+        let signal = peer_frame(MessageKind::Signal, ":1.11", "ProcessExited", "uu");
+        assert!(policy.allows_peer_message(&sender, &destination, signal.header(), context));
+        let wrong_signature = peer_frame(MessageKind::Signal, ":1.11", "ProcessExited", "u");
+        assert!(!policy.allows_peer_message(
+            &sender,
+            &destination,
+            wrong_signature.header(),
+            context
+        ));
     }
 }

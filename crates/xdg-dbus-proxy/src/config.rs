@@ -245,8 +245,10 @@ fn reject_removed_policy_fields(value: &Value) -> Result<(), String> {
     let replacements = [
         ("calls", "client_calls"),
         ("broadcasts", "backend_broadcast_signals"),
-        ("callbacks", "backend_callbacks"),
-        ("unicast_signals", "backend_unicast_signals"),
+        ("callbacks", "inbound.backend.method_calls"),
+        ("unicast_signals", "inbound.backend.unicast_signals"),
+        ("backend_callbacks", "inbound.backend.method_calls"),
+        ("backend_unicast_signals", "inbound.backend.unicast_signals"),
     ];
     for proxy in proxies {
         let Some(policy) = proxy
@@ -841,7 +843,7 @@ mod tests {
     fn version_one_accepts_directional_signal_policy_fields() {
         let configured = FILTER_CONFIG.replace(
             "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
-            "\"policy\": {\"client_calls\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Visible\"}, \"member\": \"Identify\"}], \"client_broadcast_signals\": [{\"path\": {\"kind\": \"exact\", \"value\": \"/com/canonical/dbusmenu\"}, \"interface\": \"com.canonical.dbusmenu\", \"member\": \"LayoutUpdated\"}], \"backend_broadcast_signals\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Service\"}, \"interface\": \"org.example.Events\", \"member\": \"Changed\"}], \"backend_callbacks\": [], \"backend_unicast_signals\": []}",
+            "\"policy\": {\"client_calls\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Visible\"}, \"member\": \"Identify\"}], \"client_broadcast_signals\": [{\"path\": {\"kind\": \"exact\", \"value\": \"/com/canonical/dbusmenu\"}, \"interface\": \"com.canonical.dbusmenu\", \"member\": \"LayoutUpdated\"}], \"backend_broadcast_signals\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Service\"}, \"interface\": \"org.example.Events\", \"member\": \"Changed\"}], \"inbound\": {\"backend\": {\"method_calls\": [], \"unicast_signals\": []}}}",
         );
 
         assert!(Config::parse(configured.as_bytes()).is_ok());
@@ -855,8 +857,10 @@ mod tests {
         for (old, new) in [
             ("calls", "client_calls"),
             ("broadcasts", "backend_broadcast_signals"),
-            ("callbacks", "backend_callbacks"),
-            ("unicast_signals", "backend_unicast_signals"),
+            ("callbacks", "inbound.backend.method_calls"),
+            ("unicast_signals", "inbound.backend.unicast_signals"),
+            ("backend_callbacks", "inbound.backend.method_calls"),
+            ("backend_unicast_signals", "inbound.backend.unicast_signals"),
         ] {
             let legacy =
                 FILTER_CONFIG.replace(old_policy, &format!("\"policy\": {{\"{old}\": []}}"));
@@ -979,19 +983,20 @@ mod tests {
     fn version_one_accepts_separate_backend_inbound_rule_groups() {
         let policy = r#""policy": {
             "own": [{"kind": "exact", "base": "org.example.Owner"}],
-            "backend_callbacks": [{
+            "inbound": {"backend": {
+            "method_calls": [{
                 "sender": {"kind": "exact", "base": "org.example.Service"},
                 "destination": {"kind": "exact", "base": "org.example.Client"},
                 "path": {"kind": "exact", "value": "/org/example/Client"},
                 "interface": "org.example.Client1",
                 "member": "Notify"
             }],
-            "backend_unicast_signals": [{
+            "unicast_signals": [{
                 "sender": {"kind": "unique"},
                 "destination": {"kind": "unique"},
                 "interface": "org.example.Events1",
                 "member": "Changed"
-            }]
+            }]}}
         }"#;
         let configured = FILTER_CONFIG.replace(
             "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
@@ -1013,6 +1018,40 @@ mod tests {
                 "\"kind\": \"any\"},\n                \"interface\""
             ))
             .contains("any")
+        );
+    }
+
+    #[test]
+    fn version_one_accepts_peer_inbound_rules_and_validates_signatures() {
+        let policy = r#""policy": {
+            "inbound": {"peer": {
+                "method_calls": [{
+                    "sender": {"kind": "unique"},
+                    "destination": {"kind": "exact", "base": "org.example.Launcher"},
+                    "path": {"kind": "exact", "value": "/org/example/Launcher"},
+                    "interface": "org.example.Launcher1",
+                    "member": "Launch",
+                    "signature": "s"
+                }],
+                "unicast_signals": [{
+                    "sender": {"kind": "exact", "base": "org.example.Launcher"},
+                    "destination": {"kind": "unique"},
+                    "interface": "org.example.Launcher1",
+                    "member": "ProcessExited",
+                    "signature": "uu"
+                }]
+            }}
+        }"#;
+        let configured = FILTER_CONFIG.replace(
+            "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
+            policy,
+        );
+
+        assert!(Config::parse(configured.as_bytes()).is_ok());
+        assert!(configured.contains("\"version\": 1"));
+        assert!(
+            parse_error(&configured.replace("\"signature\": \"uu\"", "\"signature\": \"s(\""))
+                .contains("InvalidMessageSignature")
         );
     }
 

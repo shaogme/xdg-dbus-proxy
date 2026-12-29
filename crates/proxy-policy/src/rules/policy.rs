@@ -1,8 +1,9 @@
 use dbus_wire::{Header, MatchMessage, MessageKind};
 
 use super::{
-    AccessLevel, BroadcastRule, BusManagementCall, ClientBroadcastSignalRule, InboundRule,
-    ManagementDecision, MessageRule, PolicyContext, PolicyError, SessionPolicyState,
+    AccessLevel, BroadcastRule, BusManagementCall, ClientBroadcastSignalRule,
+    ClientDestinationSelector, EndpointIdentity, InboundRule, ManagementDecision, MessageRule,
+    PeerMessageRule, PolicyContext, PolicyError, SessionPolicyState,
     management_policy::{ManagementCallContext, ManagementPolicy},
     pid_policy::PidPolicyMatcher,
     validation::RuleValidation,
@@ -21,8 +22,10 @@ pub struct Policy {
     client_calls: Vec<MessageRule>,
     client_broadcast_signals: Vec<ClientBroadcastSignalRule>,
     backend_broadcast_signals: Vec<BroadcastRule>,
-    backend_callbacks: Vec<InboundRule>,
+    backend_method_calls: Vec<InboundRule>,
     backend_unicast_signals: Vec<InboundRule>,
+    peer_method_calls: Vec<PeerMessageRule>,
+    peer_unicast_signals: Vec<PeerMessageRule>,
 }
 
 impl Policy {
@@ -50,12 +53,20 @@ impl Policy {
         &self.backend_broadcast_signals
     }
 
-    pub(super) fn backend_callback_rules(&self) -> &[InboundRule] {
-        &self.backend_callbacks
+    pub(super) fn backend_method_call_rules(&self) -> &[InboundRule] {
+        &self.backend_method_calls
     }
 
     pub(super) fn backend_unicast_signal_rules(&self) -> &[InboundRule] {
         &self.backend_unicast_signals
+    }
+
+    pub(super) fn peer_method_call_rules(&self) -> &[PeerMessageRule] {
+        &self.peer_method_calls
+    }
+
+    pub(super) fn peer_unicast_signal_rules(&self) -> &[PeerMessageRule] {
+        &self.peer_unicast_signals
     }
 
     pub fn add_access(
@@ -125,15 +136,27 @@ impl Policy {
         }
     }
 
-    pub fn add_backend_callback_rule(&mut self, rule: InboundRule) {
-        if !self.backend_callbacks.contains(&rule) {
-            self.backend_callbacks.push(rule);
+    pub fn add_backend_method_call_rule(&mut self, rule: InboundRule) {
+        if !self.backend_method_calls.contains(&rule) {
+            self.backend_method_calls.push(rule);
         }
     }
 
     pub fn add_backend_unicast_signal_rule(&mut self, rule: InboundRule) {
         if !self.backend_unicast_signals.contains(&rule) {
             self.backend_unicast_signals.push(rule);
+        }
+    }
+
+    pub fn add_peer_method_call_rule(&mut self, rule: PeerMessageRule) {
+        if !self.peer_method_calls.contains(&rule) {
+            self.peer_method_calls.push(rule);
+        }
+    }
+
+    pub fn add_peer_unicast_signal_rule(&mut self, rule: PeerMessageRule) {
+        if !self.peer_unicast_signals.contains(&rule) {
+            self.peer_unicast_signals.push(rule);
         }
     }
 
@@ -251,13 +274,16 @@ impl Policy {
         if destination == BUS_NAME {
             return self.direct_talk_access(destination, context);
         }
+        if !context.owners.snapshot_complete() {
+            return false;
+        }
         self.access_level_for(destination, context)
             .is_some_and(|level| level >= AccessLevel::Talk)
     }
 
     pub fn allows_backend_inbound(&self, header: &Header, context: PolicyContext<'_>) -> bool {
         let rules = match header.kind() {
-            MessageKind::MethodCall => &self.backend_callbacks,
+            MessageKind::MethodCall => &self.backend_method_calls,
             MessageKind::Signal if header.destination().is_some() => &self.backend_unicast_signals,
             _ => return false,
         };
@@ -271,8 +297,166 @@ impl Policy {
         let Some(sender) = header.sender() else {
             return false;
         };
+        if let Some(sender_identity) = self.resolve_peer_endpoint(sender, context)
+            && context.endpoint.is_some_and(|destination| {
+                destination.physical_unique_name() != sender_identity.physical_unique_name()
+            })
+        {
+            let Some(destination_identity) = context.endpoint else {
+                return false;
+            };
+            let Some(resolved_destination) = self.resolve_peer_endpoint(destination, context)
+            else {
+                return false;
+            };
+            if resolved_destination.physical_unique_name()
+                != destination_identity.physical_unique_name()
+            {
+                return false;
+            }
+            return self.allows_peer_message(
+                &sender_identity,
+                destination_identity,
+                header,
+                context,
+            );
+        }
         self.backend_sender_has_talk(sender, context)
             || Self::inbound_rules_match(rules, sender, &destination_identity, header, context)
+    }
+
+    pub fn resolve_peer_endpoint(
+        &self,
+        name: &str,
+        context: PolicyContext<'_>,
+    ) -> Option<EndpointIdentity> {
+        let backend = context.backend?;
+        let peers = context.peers?;
+        let physical_unique_name = if Header::is_valid_unique_name(name) {
+            if !peers.contains(backend, name)
+                || (context.owners.snapshot_complete()
+                    && context.owners.owner_of(name) != Some(name))
+            {
+                return None;
+            }
+            name
+        } else {
+            if !context.owners.snapshot_complete() || !Header::is_valid_well_known_name(name) {
+                return None;
+            }
+            let source = if let Some(target) = context
+                .router
+                .and_then(|router| router.alias_target_for(name))
+            {
+                if target.backend != backend {
+                    return None;
+                }
+                target.destination.as_str()
+            } else {
+                name
+            };
+            context.owners.owner_of(source)?
+        };
+        if !peers.contains(backend, physical_unique_name) {
+            return None;
+        }
+        EndpointIdentity::resolve(
+            backend,
+            physical_unique_name,
+            None,
+            context.owners,
+            context.router,
+        )
+    }
+
+    pub fn allows_peer_message(
+        &self,
+        sender: &EndpointIdentity,
+        destination: &EndpointIdentity,
+        header: &Header,
+        context: PolicyContext<'_>,
+    ) -> bool {
+        let Some(peers) = context.peers else {
+            return false;
+        };
+        let Some(endpoint) = context.endpoint else {
+            return false;
+        };
+        if sender.backend() != destination.backend()
+            || sender.backend() != context.backend.unwrap_or_default()
+            || !sender.owner_snapshot_complete()
+            || !destination.owner_snapshot_complete()
+            || !peers.contains(sender.backend(), sender.physical_unique_name())
+            || !peers.contains(destination.backend(), destination.physical_unique_name())
+            || sender.physical_unique_name() == destination.physical_unique_name()
+            || (endpoint.physical_unique_name() != sender.physical_unique_name()
+                && endpoint.physical_unique_name() != destination.physical_unique_name())
+        {
+            return false;
+        }
+        let rules = match header.kind() {
+            MessageKind::MethodCall => &self.peer_method_calls,
+            MessageKind::Signal if header.destination().is_some() => &self.peer_unicast_signals,
+            _ => return false,
+        };
+        rules.iter().any(|rule| {
+            rule.matches(header)
+                && Self::peer_sender_matches(rule.sender(), sender, context)
+                && Self::peer_destination_matches(rule.destination(), destination, context)
+        })
+    }
+
+    fn peer_sender_matches(
+        selector: &PolicyNameSelector,
+        identity: &EndpointIdentity,
+        context: PolicyContext<'_>,
+    ) -> bool {
+        Self::endpoint_names(identity, context)
+            .into_iter()
+            .any(|(name, source)| {
+                selector.matches_identity(
+                    name,
+                    PidPolicyMatcher::process_id_for_source_name(source, context),
+                )
+            })
+    }
+
+    fn peer_destination_matches(
+        selector: &ClientDestinationSelector,
+        identity: &EndpointIdentity,
+        context: PolicyContext<'_>,
+    ) -> bool {
+        Self::endpoint_names(identity, context)
+            .into_iter()
+            .any(|(name, source)| {
+                selector.matches_identity(
+                    name,
+                    PidPolicyMatcher::process_id_for_source_name(source, context),
+                )
+            })
+    }
+
+    fn endpoint_names<'a>(
+        identity: &'a EndpointIdentity,
+        context: PolicyContext<'a>,
+    ) -> Vec<(&'a str, &'a str)> {
+        let mut names = vec![
+            (
+                identity.physical_unique_name(),
+                identity.physical_unique_name(),
+            ),
+            (
+                identity.visible_unique_name(),
+                identity.physical_unique_name(),
+            ),
+        ];
+        names.extend(identity.visible_well_known_names().iter().map(|name| {
+            (
+                name.as_str(),
+                PidPolicyMatcher::source_name_for_visible(name, context),
+            )
+        }));
+        names
     }
 
     fn backend_destination_identity(

@@ -13,6 +13,7 @@ use crate::{
     logging::{LogError, LogHandle},
     runtime::session::{SessionConfig, SessionRunner},
 };
+use proxy_policy::PeerRegistry;
 use proxy_transport::ReadinessFd;
 use tokio::{
     pin, select,
@@ -91,6 +92,7 @@ impl ListenerService {
             router,
             dynamic_policy,
         } = proxy;
+        let peers = PeerRegistry::new();
         let listener_result = async {
             let mut session_tasks = JoinSet::new();
             let mut session_ids = HashMap::new();
@@ -126,6 +128,7 @@ impl ListenerService {
                         logger.session_accepted(session_id);
                         let backend_paths = backend_paths.clone();
                         let backend_owners = backend_owners.clone();
+                        let session_peers = peers.clone();
                         let identity = auth_identity;
                         let session_logger = logger.clone();
                         let session_filter = filter;
@@ -141,6 +144,7 @@ impl ListenerService {
                                     logger: session_logger.clone(),
                                     backend_paths,
                                     backend_owners,
+                                    peers: session_peers,
                                     identity,
                                     filter: session_filter,
                                     policy: session_policy,

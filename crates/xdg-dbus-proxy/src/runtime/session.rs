@@ -15,7 +15,7 @@ use crate::{
     runtime::RuntimeLimitValues,
 };
 use dbus_wire::Frame;
-use proxy_policy::{Policy, Router, SharedOwnerTracker};
+use proxy_policy::{PeerRegistry, Policy, Router, SharedOwnerTracker};
 use proxy_runtime::DynamicPolicyConfig;
 use proxy_transport::{
     AuthIdentity, AuthenticatedPump, FilteredPump, FrameDestination, FrameDirection,
@@ -28,6 +28,7 @@ pub(super) struct SessionConfig {
     pub(super) logger: LogHandle,
     pub(super) backend_paths: HashMap<String, Vec<PathBuf>>,
     pub(super) backend_owners: HashMap<String, SharedOwnerTracker>,
+    pub(super) peers: PeerRegistry,
     pub(super) identity: AuthIdentity,
     pub(super) filter: bool,
     pub(super) policy: Policy,
@@ -273,6 +274,8 @@ impl SessionRunner {
                                 "shared backend owner state is missing",
                             )
                         })?,
+                    peers: config.peers.clone(),
+                    client_virtual_unique_name: None,
                 })?;
                 Ok((backend, processor))
             })

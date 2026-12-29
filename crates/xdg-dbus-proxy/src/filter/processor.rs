@@ -6,7 +6,7 @@ mod state;
 
 pub(crate) use state::FilterProcessorOptions;
 
-use backend::{BackendFrameContext, BackendFrameProcessor};
+use backend::{BackendFrameContext, BackendFrameProcessor, BackendReplyProcessor};
 use client_calls::{ClientCallProcessor, ClientCallState};
 use client_policy::ClientCallPolicy;
 use owner_snapshot::OwnerSnapshot;
@@ -31,8 +31,8 @@ use std::{
 
 use dbus_wire::{Frame, Header, MessageKind};
 use proxy_policy::{
-    OwnerTracker, Policy, PolicyContext, Router, SessionPolicyState, SharedOwnerLease,
-    SharedOwnerTracker,
+    EndpointIdentity, OwnerTracker, PeerLease, PeerRegistry, Policy, PolicyContext, Router,
+    SessionPolicyState, SharedOwnerLease, SharedOwnerTracker,
 };
 use proxy_runtime::{DynamicPolicyClient, ReplyState};
 use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor, OutboundFrame};
@@ -44,9 +44,12 @@ pub(crate) struct FilterProcessor {
     policy: Policy,
     router: Router,
     owners: SharedOwnerTracker,
+    peers: PeerRegistry,
+    peer_lease: Option<PeerLease>,
     _owner_lease: SharedOwnerLease,
     session: SessionPolicyState,
     client_unique_name: Option<String>,
+    client_virtual_unique_name: Option<String>,
     client_host_process_id: Option<u32>,
     client_namespace_process_id: Option<u32>,
     client_replies: ReplyState,
@@ -64,6 +67,11 @@ pub(crate) struct FilterProcessor {
     logger: LogHandle,
 }
 
+pub(super) struct VirtualSenderContext {
+    pub(super) client_virtual_sender: Option<String>,
+    pub(super) client_virtual_unique_name: Option<String>,
+}
+
 impl FilterProcessor {
     pub(crate) fn new(options: FilterProcessorOptions) -> Result<Self> {
         let owner_lease = options.owners.attach_session();
@@ -76,9 +84,12 @@ impl FilterProcessor {
             policy: options.policy,
             router: options.router,
             owners: options.owners,
+            peers: options.peers,
+            peer_lease: None,
             _owner_lease: owner_lease,
             session: SessionPolicyState::default(),
             client_unique_name: None,
+            client_virtual_unique_name: options.client_virtual_unique_name,
             client_host_process_id: options.client_host_process_id,
             client_namespace_process_id: options.client_namespace_process_id,
             client_replies,
@@ -229,9 +240,15 @@ impl FilterProcessor {
         }
     }
 
-    fn context<'a>(&'a self, owners: &'a OwnerTracker) -> PolicyContext<'a> {
+    fn context<'a>(
+        &'a self,
+        owners: &'a OwnerTracker,
+        endpoint: Option<&'a EndpointIdentity>,
+    ) -> PolicyContext<'a> {
         PolicyContext {
             owners,
+            peers: Some(&self.peers),
+            endpoint,
             client_unique_name: self.client_unique_name.as_deref(),
             client_host_process_id: self.client_host_process_id,
             client_namespace_process_id: self.client_namespace_process_id,
@@ -253,22 +270,55 @@ impl FilterProcessor {
                     .await
             }
             MessageKind::Signal => {
-                let (signal_allowed, route) = {
+                let (signal_allowed, (route, peer_message)) = {
                     let owners = self.owners.read();
-                    let context = self.context(&owners);
+                    let endpoint = self.client_unique_name.as_deref().and_then(|unique| {
+                        EndpointIdentity::resolve(
+                            &self.backend,
+                            unique,
+                            self.client_virtual_unique_name.as_deref(),
+                            &owners,
+                            Some(&self.router),
+                        )
+                    });
+                    let context = self.context(&owners, endpoint.as_ref());
                     let route = header
                         .destination()
                         .map(|destination| {
-                            ClientCallPolicy::route_destination(&self.router, destination, &owners)
+                            ClientCallPolicy::route_destination(
+                                &self.router,
+                                destination,
+                                &owners,
+                                &self.backend,
+                            )
                         })
                         .transpose();
-                    let signal_allowed = match header.destination() {
-                        None => self.policy.allows_client_signal(header, context),
-                        Some(destination) => self
-                            .policy
-                            .allows_client_unicast_signal(destination, context),
+                    let (signal_allowed, peer_message) = match header.destination() {
+                        None => (self.policy.allows_client_signal(header, context), false),
+                        Some(destination) => {
+                            let peer = self
+                                .policy
+                                .resolve_peer_endpoint(destination, context)
+                                .and_then(|target| {
+                                    let source = endpoint.as_ref()?;
+                                    (source.physical_unique_name() != target.physical_unique_name())
+                                        .then(|| {
+                                            self.policy.allows_peer_message(
+                                                source, &target, header, context,
+                                            )
+                                        })
+                                });
+                            match peer {
+                                Some(allowed) => (allowed, true),
+                                None => (
+                                    self.policy
+                                        .allows_client_unicast_signal(destination, context),
+                                    false,
+                                ),
+                            }
+                        }
                     };
-                    (signal_allowed, route)
+                    (signal_allowed, (route, peer_message))
                 };
                 if let Err(error) = &route {
                     let reason = ClientCallPolicy::route_error_reason(error);
@@ -290,7 +340,9 @@ impl FilterProcessor {
                     } else {
                         LogDecision::Deny
                     },
-                    reason: if header.destination().is_some() {
+                    reason: if peer_message {
+                        PolicyLogReason::PeerMessagePolicy
+                    } else if header.destination().is_some() {
                         PolicyLogReason::ClientUnicastSignalPolicy
                     } else {
                         PolicyLogReason::ClientBroadcastSignalPolicy
@@ -369,8 +421,10 @@ impl FilterProcessor {
             policy: &self.policy,
             router: &self.router,
             owners: &self.owners,
+            peers: &self.peers,
             session: &mut self.session,
             client_unique_name: &self.client_unique_name,
+            client_virtual_unique_name: self.client_virtual_unique_name.as_deref(),
             client_host_process_id: self.client_host_process_id,
             client_namespace_process_id: self.client_namespace_process_id,
             client_replies: &mut self.client_replies,
@@ -390,6 +444,7 @@ impl FilterProcessor {
         frame: Frame,
         descriptors: Vec<OwnedFd>,
         client_virtual_sender: Option<&str>,
+        client_virtual_unique_name: Option<&str>,
     ) -> Result<Vec<OutboundFrame>> {
         let mut context = BackendFrameContext {
             backend: &self.backend,
@@ -398,9 +453,12 @@ impl FilterProcessor {
             logger: &self.logger,
             session_id: self.session_id,
             owners: &self.owners,
+            peers: &self.peers,
+            peer_lease: &mut self.peer_lease,
             session: &mut self.session,
             client_virtual_sender,
             client_unique_name: &mut self.client_unique_name,
+            client_virtual_unique_name,
             client_host_process_id: self.client_host_process_id,
             client_namespace_process_id: self.client_namespace_process_id,
             client_replies: &mut self.client_replies,
@@ -416,7 +474,7 @@ impl FilterProcessor {
             frame.header().kind(),
             MessageKind::MethodReturn | MessageKind::Error
         ) {
-            return BackendFrameProcessor::process_backend_reply(&mut context, frame, descriptors);
+            return BackendReplyProcessor::process_backend_reply(&mut context, frame, descriptors);
         }
         BackendFrameProcessor::process_backend_message(&mut context, frame, descriptors)
     }
@@ -426,19 +484,34 @@ impl FilterProcessor {
         direction: FrameDirection,
         frame: Frame,
         descriptors: Vec<OwnedFd>,
-        client_virtual_sender: Option<String>,
+        virtual_sender: Option<VirtualSenderContext>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<OutboundFrame>>> + Send + 'a>> {
         Box::pin(async move {
             let now = Instant::now();
             self.expire_reply_state(now);
             let log_header = frame.header().clone();
+            if direction == FrameDirection::ClientToBackend {
+                self.client_virtual_unique_name = virtual_sender
+                    .as_ref()
+                    .and_then(|sender| sender.client_virtual_unique_name.clone());
+            }
+            let client_virtual_sender = virtual_sender
+                .as_ref()
+                .and_then(|sender| sender.client_virtual_sender.as_deref());
+            let client_virtual_unique_name = virtual_sender
+                .as_ref()
+                .and_then(|sender| sender.client_virtual_unique_name.as_deref());
             let output = match direction {
                 FrameDirection::ClientToBackend => {
                     self.process_client_frame(frame, descriptors).await
                 }
-                FrameDirection::BackendToClient | FrameDirection::BackendToClientAt(_) => {
-                    self.process_backend_frame(frame, descriptors, client_virtual_sender.as_deref())
-                }
+                FrameDirection::BackendToClient | FrameDirection::BackendToClientAt(_) => self
+                    .process_backend_frame(
+                        frame,
+                        descriptors,
+                        client_virtual_sender,
+                        client_virtual_unique_name,
+                    ),
             }?;
             for outbound in &output {
                 let forwarded = match direction {
@@ -530,9 +603,10 @@ mod tests {
     };
     use proxy_policy::{
         AccessLevel, ActivationRule, AliasSpec, BroadcastRule, BusManagementCall,
-        ClientBroadcastSignalRule, ClientDestinationSelector, InboundRule, ManagementDecision,
-        MessageRule, NameOwnerChange, NamePattern, NamePatternKind, PathPattern, PathPatternKind,
-        Policy, PolicyContext, PolicyNameSelector, RouteRule, Router, SharedOwnerTracker,
+        ClientBroadcastSignalRule, ClientDestinationSelector, EndpointIdentity, InboundRule,
+        ManagementDecision, MessageRule, NameOwnerChange, NamePattern, NamePatternKind,
+        PathPattern, PathPatternKind, PeerMessageRule, PeerRegistry, Policy, PolicyContext,
+        PolicyNameSelector, RouteRule, Router, SharedOwnerTracker,
     };
     use proxy_runtime::DynamicPolicyConfig;
     use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor};
@@ -588,6 +662,7 @@ mod tests {
 
     #[tokio::test]
     async fn owner_snapshot_reuses_the_deadline_started_by_hello() {
+        let peers = PeerRegistry::new();
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_host_process_id: None,
             client_namespace_process_id: None,
@@ -601,6 +676,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: peers.clone(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         let hello = MessageBuilder::new(MessageKind::MethodCall, 1, ByteOrder::Little)
@@ -623,6 +700,7 @@ mod tests {
             .header()
             .serial();
         let deadline = processor.next_deadline().unwrap();
+        assert!(!peers.contains("backend", ":1.42"));
 
         sleep(Duration::from_millis(5)).await;
         let hello_reply = MessageBuilder::new(MessageKind::MethodReturn, 80, ByteOrder::Little)
@@ -640,6 +718,7 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(peers.contains("backend", ":1.42"));
         let owner_match_serial = Frame::parse(owner_match_output[1].bytes().to_vec(), 1024)
             .unwrap()
             .header()
@@ -738,6 +817,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(processor.next_deadline(), None);
+        drop(processor);
+        assert!(!peers.contains("backend", ":1.42"));
     }
 
     #[tokio::test]
@@ -755,6 +836,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         let frame = Frame::parse(
@@ -879,6 +962,8 @@ mod tests {
                 session_id: 0,
                 logger: LogHandle::disabled("test"),
                 owners,
+                peers: PeerRegistry::new(),
+                client_virtual_unique_name: None,
             })
             .unwrap();
             let output = processor
@@ -918,6 +1003,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         let output = processor
@@ -973,6 +1060,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
 
@@ -1069,6 +1158,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         processor.client_unique_name = Some(String::from(":1.42"));
@@ -1151,6 +1242,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         let frame = Frame::parse(
@@ -1205,6 +1298,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         let frame = Frame::parse(
@@ -1259,6 +1354,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
 
@@ -1335,6 +1432,8 @@ mod tests {
                 session_id: 0,
                 logger: LogHandle::disabled("test"),
                 owners,
+                peers: PeerRegistry::new(),
+                client_virtual_unique_name: None,
             })
             .unwrap()
         };
@@ -1483,6 +1582,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: owners.clone(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         owners.begin_snapshot().unwrap();
@@ -1529,6 +1630,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: owners.clone(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         owners.begin_snapshot().unwrap();
@@ -1915,7 +2018,7 @@ mod tests {
         .unwrap();
         let owners = SharedOwnerTracker::new(32).unwrap();
         let mut policy = Policy::new();
-        policy.add_backend_callback_rule(
+        policy.add_backend_method_call_rule(
             InboundRule::new(
                 NamePattern::new(NamePatternKind::Exact, sender_visible).unwrap(),
                 ClientDestinationSelector::WellKnown(
@@ -1950,6 +2053,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: owners.clone(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         processor.client_unique_name = Some(String::from(":1.10"));
@@ -2380,6 +2485,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: owners.clone(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         assert!(owners.claim_snapshot());
@@ -2412,6 +2519,8 @@ mod tests {
                 &mut processor.session,
                 PolicyContext {
                     owners: &owner_view,
+                    peers: None,
+                    endpoint: None,
                     client_unique_name: processor.client_unique_name.as_deref(),
                     client_host_process_id: processor.client_host_process_id,
                     client_namespace_process_id: processor.client_namespace_process_id,
@@ -2513,6 +2622,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_disconnect_event_cannot_remove_reused_peer_registration() {
+        let owners = SharedOwnerTracker::new(32).unwrap();
+        owners.begin_snapshot().unwrap();
+        owners.apply_snapshot([]).unwrap();
+        owners.finish_snapshot(true);
+        let peers = PeerRegistry::new();
+        let _new_lease = peers.register("backend", ":1.42").unwrap();
+        let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            client_host_process_id: None,
+            client_namespace_process_id: None,
+            backend: String::from("backend"),
+            policy: Policy::new(),
+            maximum_pending: 8,
+            reply_timeout: Duration::from_secs(30),
+            maximum_names: 32,
+            router: Helpers::default_router(),
+            dynamic_policy: None,
+            session_id: 0,
+            logger: LogHandle::disabled("test"),
+            owners: owners.clone(),
+            peers: peers.clone(),
+            client_virtual_unique_name: None,
+        })
+        .unwrap();
+        processor.client_unique_name = Some(String::from(":1.99"));
+
+        let disconnect = || {
+            MessageBuilder::new(MessageKind::Signal, 46, ByteOrder::Little)
+                .path("/org/freedesktop/DBus")
+                .interface("org.freedesktop.DBus")
+                .member("NameOwnerChanged")
+                .sender("org.freedesktop.DBus")
+                .signature("sss")
+                .body(
+                    FrameTools::encode_body_strings(
+                        &[String::from(":1.42"), String::from(":1.42"), String::new()],
+                        ByteOrder::Little,
+                    )
+                    .unwrap(),
+                )
+                .build()
+                .unwrap()
+        };
+        processor
+            .process(
+                FrameDirection::BackendToClientAt(0),
+                Frame::parse(disconnect(), 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+
+        assert!(peers.contains("backend", ":1.42"));
+    }
+
+    #[tokio::test]
     async fn add_match_returns_limits_exceeded_at_the_session_rule_limit() {
         let mut processor = FilterProcessor::new(FilterProcessorOptions {
             client_host_process_id: None,
@@ -2527,6 +2692,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         let rule = MatchRule::parse("type='signal'").unwrap();
@@ -2575,6 +2742,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         let rule = "";
@@ -2662,6 +2831,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         let visible = Frame::parse(
@@ -2757,6 +2928,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: owners.clone(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         processor.client_unique_name = Some(String::from(":1.20"));
@@ -2872,6 +3045,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
 
@@ -2963,6 +3138,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         processor.owners.begin_snapshot().unwrap();
@@ -3080,6 +3257,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         processor.client_unique_name = Some(String::from(":1.5"));
@@ -3206,6 +3385,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         let list = MessageBuilder::new(MessageKind::MethodCall, 31, ByteOrder::Little)
@@ -3272,6 +3453,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap();
         processor.session.observe_peer(":1.42").unwrap();
@@ -3506,6 +3689,166 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_unique_calls_are_filtered_and_keep_reply_correlation() {
+        let owners = SharedOwnerTracker::new(16).unwrap();
+        let peers = PeerRegistry::new();
+        let mut policy = Policy::new();
+        policy
+            .add_access(AccessLevel::Talk, PolicyNameSelector::Unique)
+            .unwrap();
+        policy.add_peer_method_call_rule(
+            PeerMessageRule::new(
+                PolicyNameSelector::Unique,
+                ClientDestinationSelector::WellKnown(
+                    NamePattern::new(NamePatternKind::Exact, "org.example.Target").unwrap(),
+                ),
+                Some(PathPattern::new(PathPatternKind::Exact, "/org/example/Target").unwrap()),
+                "org.example.Target1",
+                "Launch",
+            )
+            .unwrap()
+            .with_signature(Some(String::from("s")))
+            .unwrap(),
+        );
+        let mut processor = FilterProcessor::new(FilterProcessorOptions {
+            backend: String::from("backend"),
+            client_host_process_id: None,
+            client_namespace_process_id: None,
+            policy,
+            maximum_pending: 8,
+            reply_timeout: Duration::from_secs(30),
+            maximum_names: 32,
+            router: Helpers::default_router(),
+            dynamic_policy: None,
+            session_id: 0,
+            logger: LogHandle::disabled("test"),
+            owners,
+            peers: peers.clone(),
+            client_virtual_unique_name: None,
+        })
+        .unwrap();
+        processor.owners.begin_snapshot().unwrap();
+        processor
+            .owners
+            .apply_snapshot([
+                (String::from(":1.10"), String::from(":1.10")),
+                (String::from("org.example.Client"), String::from(":1.10")),
+                (String::from(":1.11"), String::from(":1.11")),
+                (String::from("org.example.Target"), String::from(":1.11")),
+            ])
+            .unwrap();
+        let client_lease = peers.register("backend", ":1.10").unwrap();
+        let _target_lease = peers.register("backend", ":1.11").unwrap();
+        processor.client_unique_name = Some(String::from(":1.10"));
+        processor.peer_lease = Some(client_lease);
+
+        let call = Frame::parse(
+            MessageBuilder::new(MessageKind::MethodCall, 42, ByteOrder::Little)
+                .path("/org/example/Target")
+                .interface("org.example.Target1")
+                .member("Launch")
+                .destination(":1.11")
+                .signature("s")
+                .body(MessageBuilder::encode_string("open", ByteOrder::Little).unwrap())
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        {
+            let owner_state = processor.owners.read();
+            let sender_identity = EndpointIdentity::resolve(
+                "backend",
+                ":1.10",
+                None,
+                &owner_state,
+                Some(&processor.router),
+            )
+            .unwrap();
+            let context = PolicyContext {
+                owners: &owner_state,
+                peers: Some(&processor.peers),
+                endpoint: Some(&sender_identity),
+                client_unique_name: Some(":1.10"),
+                client_host_process_id: None,
+                client_namespace_process_id: None,
+                router: Some(&processor.router),
+                backend: Some("backend"),
+            };
+            let target_identity = processor
+                .policy
+                .resolve_peer_endpoint(":1.11", context)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "target resolution failed: complete={}, owner={:?}, registered={}",
+                        owner_state.snapshot_complete(),
+                        owner_state.owner_of(":1.11"),
+                        processor.peers.contains("backend", ":1.11")
+                    )
+                });
+            assert!(processor.policy.allows_peer_message(
+                &sender_identity,
+                &target_identity,
+                call.header(),
+                context,
+            ));
+        }
+        let forwarded = processor
+            .process(FrameDirection::ClientToBackend, call, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(forwarded.len(), 1);
+        assert_eq!(forwarded[0].destination(), FrameDestination::Backend);
+        let backend_call = Frame::parse(forwarded[0].bytes().to_vec(), 1024).unwrap();
+        let reply = Frame::parse(
+            MessageBuilder::new(MessageKind::MethodReturn, 90, ByteOrder::Little)
+                .sender(":1.11")
+                .destination(":1.10")
+                .reply_serial(backend_call.header().serial())
+                .signature("s")
+                .body(MessageBuilder::encode_string("started", ByteOrder::Little).unwrap())
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        let returned = processor
+            .process(FrameDirection::BackendToClient, reply, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            Frame::parse(returned[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .reply_serial(),
+            Some(42)
+        );
+
+        let denied = Frame::parse(
+            MessageBuilder::new(MessageKind::MethodCall, 43, ByteOrder::Little)
+                .path("/org/example/Target")
+                .interface("org.example.Target1")
+                .member("Shutdown")
+                .destination(":1.11")
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        let denied = processor
+            .process(FrameDirection::ClientToBackend, denied, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            Frame::parse(denied[0].bytes().to_vec(), 1024)
+                .unwrap()
+                .header()
+                .kind(),
+            MessageKind::Error
         );
     }
 }

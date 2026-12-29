@@ -4,20 +4,33 @@
   "title": "xdg-dbus-proxy configuration v1",
   "description": "Versioned JSON configuration. Runtime checks still validate references and platform-specific constraints.",
   "type": "object",
-  "required": ["version", "backends", "proxies"],
+  "required": [
+    "version",
+    "backends",
+    "proxies"
+  ],
   "properties": {
-    "version": { "type": "integer", "const": 1 },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
     "backends": {
       "type": "array",
       "minItems": 1,
-      "items": { "$ref": "#/$defs/backend" }
+      "items": {
+        "$ref": "#/$defs/backend"
+      }
     },
     "proxies": {
       "type": "array",
       "minItems": 1,
-      "items": { "$ref": "#/$defs/proxy" }
+      "items": {
+        "$ref": "#/$defs/proxy"
+      }
     },
-    "limits": { "$ref": "#/$defs/limits" }
+    "limits": {
+      "$ref": "#/$defs/limits"
+    }
   },
   "additionalProperties": false,
   "$defs": {
@@ -51,23 +64,43 @@
       "pattern": "^(/([A-Za-z0-9_]+(/[A-Za-z0-9_]+)*)?)$"
     },
     "namePattern": {
-      "description": "The pid_id kind matches BASE-PID-ID with a canonical positive u32 PID and a nonempty ASCII decimal item ID. Routes and denies use the name shape without owner lookup. Access, call, and broadcast policy and callback/unicast-signal sender selectors compare PID with the resolved owner-side PID: the accepted socket's host-visible PID for the current client, and the backend owner tracker's PID for other owners. Callback and unicast-signal well-known destination selectors first require the selected backend to confirm the name belongs to the current client, then compare PID with the client's trusted namespace PID from NSpid; missing or zero namespace PID fails closed without a host-PID fallback. The item ID does not affect identity matching. Migrate pid_suffix to pid_id; configuration version remains 1.",
+      "description": "The pid_id kind matches BASE-PID-ID with a canonical positive u32 PID and a nonempty ASCII decimal item ID. Routes and denies use the name shape without owner lookup. Access, call, broadcast, backend inbound, and peer sender selectors compare PID with the resolved owner-side PID: the accepted socket's host-visible PID for the current client, and the backend owner tracker's PID for other owners. Backend inbound well-known destination selectors first require the selected backend to confirm the name belongs to the current client, then compare PID with the client's trusted namespace PID from NSpid; missing or zero namespace PID fails closed without a host-PID fallback. Peer selectors require active same-listener endpoints and use the current owner snapshot and alias identities. The item ID does not affect identity matching. Migrate pid_suffix to pid_id; configuration version remains 1.",
       "type": "object",
-      "required": ["kind", "base"],
+      "required": [
+        "kind",
+        "base"
+      ],
       "properties": {
-        "kind": { "description": "pid_id policy rules use owner identity according to policy direction; route and deny rules use the BASE-PID-ID name shape for destination selection.", "enum": ["exact", "namespace", "pid_id"] },
-        "base": { "$ref": "#/$defs/busName" }
+        "kind": {
+          "description": "pid_id policy rules use owner identity according to policy direction; route and deny rules use the BASE-PID-ID name shape for destination selection.",
+          "enum": [
+            "exact",
+            "namespace",
+            "pid_id"
+          ]
+        },
+        "base": {
+          "$ref": "#/$defs/busName"
+        }
       },
       "additionalProperties": false
     },
     "policyNameSelector": {
-      "description": "Well-known name patterns retain their exact, namespace, and PID-ID behavior. The unique selector matches any valid backend D-Bus unique name. TALK on unique names grants broad TALK access. This selector is used by see, talk, client_calls, backend_broadcast_signals, backend_callbacks, and backend_unicast_signals; own, routes, and denies use namePattern.",
+      "description": "Well-known name patterns retain their exact, namespace, and PID-ID behavior. The unique selector matches any valid backend D-Bus unique name. TALK on unique names grants broad TALK access. This selector is used by see, talk, client_calls, backend_broadcast_signals, and inbound sender selectors; own, routes, and denies use namePattern.",
       "oneOf": [
-        { "$ref": "#/$defs/namePattern" },
+        {
+          "$ref": "#/$defs/namePattern"
+        },
         {
           "type": "object",
-          "required": ["kind"],
-          "properties": { "kind": { "const": "unique" } },
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unique"
+            }
+          },
           "additionalProperties": false
         }
       ]
@@ -75,11 +108,23 @@
     "activationSelector": {
       "description": "Activation rules match client-visible exact names or dot-delimited namespaces including the base name. An optional backend limits the rule to one configured backend.",
       "type": "object",
-      "required": ["kind", "base"],
+      "required": [
+        "kind",
+        "base"
+      ],
       "properties": {
-        "kind": { "enum": ["exact", "namespace"] },
-        "base": { "$ref": "#/$defs/busName" },
-        "backend": { "$ref": "#/$defs/identifier" }
+        "kind": {
+          "enum": [
+            "exact",
+            "namespace"
+          ]
+        },
+        "base": {
+          "$ref": "#/$defs/busName"
+        },
+        "backend": {
+          "$ref": "#/$defs/identifier"
+        }
       },
       "additionalProperties": false
     },
@@ -87,26 +132,54 @@
       "description": "Start authorizes explicit StartServiceByName and calls that trigger activation when a service has no owner. List independently controls ListActivatableNames results. Both default to empty.",
       "type": "object",
       "properties": {
-        "start": { "type": "array", "items": { "$ref": "#/$defs/activationSelector" } },
-        "list": { "type": "array", "items": { "$ref": "#/$defs/activationSelector" } }
+        "start": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/activationSelector"
+          }
+        },
+        "list": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/activationSelector"
+          }
+        }
       },
       "additionalProperties": false
     },
     "pathPattern": {
       "type": "object",
-      "required": ["kind", "value"],
+      "required": [
+        "kind",
+        "value"
+      ],
       "properties": {
-        "kind": { "enum": ["exact", "namespace"] },
-        "value": { "$ref": "#/$defs/objectPath" }
+        "kind": {
+          "enum": [
+            "exact",
+            "namespace"
+          ]
+        },
+        "value": {
+          "$ref": "#/$defs/objectPath"
+        }
       },
       "additionalProperties": false
     },
     "backend": {
       "type": "object",
-      "required": ["name", "address"],
+      "required": [
+        "name",
+        "address"
+      ],
       "properties": {
-        "name": { "$ref": "#/$defs/identifier" },
-        "address": { "type": "string", "minLength": 1 }
+        "name": {
+          "$ref": "#/$defs/identifier"
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1
+        }
       },
       "additionalProperties": false
     },
@@ -114,29 +187,56 @@
       "oneOf": [
         {
           "type": "object",
-          "required": ["kind", "path"],
+          "required": [
+            "kind",
+            "path"
+          ],
           "properties": {
-            "kind": { "const": "path" },
-            "path": { "type": "string", "minLength": 1 },
-            "remove_stale_socket": { "type": "boolean" }
+            "kind": {
+              "const": "path"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "remove_stale_socket": {
+              "type": "boolean"
+            }
           },
           "additionalProperties": false
         },
         {
           "type": "object",
-          "required": ["kind", "fd"],
+          "required": [
+            "kind",
+            "fd"
+          ],
           "properties": {
-            "kind": { "const": "fd" },
-            "fd": { "type": "integer", "minimum": 0, "maximum": 2147483647 }
+            "kind": {
+              "const": "fd"
+            },
+            "fd": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
           },
           "additionalProperties": false
         },
         {
           "type": "object",
-          "required": ["kind", "fd_name"],
+          "required": [
+            "kind",
+            "fd_name"
+          ],
           "properties": {
-            "kind": { "const": "systemd" },
-            "fd_name": { "type": "string", "minLength": 1 }
+            "kind": {
+              "const": "systemd"
+            },
+            "fd_name": {
+              "type": "string",
+              "minLength": 1
+            }
           },
           "additionalProperties": false
         }
@@ -144,75 +244,147 @@
     },
     "callRule": {
       "type": "object",
-      "required": ["name"],
+      "required": [
+        "name"
+      ],
       "properties": {
-        "name": { "$ref": "#/$defs/policyNameSelector" },
-        "path": { "$ref": "#/$defs/pathPattern" },
-        "interface": { "$ref": "#/$defs/interfaceName" },
-        "member": { "$ref": "#/$defs/memberName" },
-        "return_signature": { "type": "string", "maxLength": 255 },
+        "name": {
+          "$ref": "#/$defs/policyNameSelector"
+        },
+        "path": {
+          "$ref": "#/$defs/pathPattern"
+        },
+        "interface": {
+          "$ref": "#/$defs/interfaceName"
+        },
+        "member": {
+          "$ref": "#/$defs/memberName"
+        },
+        "return_signature": {
+          "type": "string",
+          "maxLength": 255
+        },
         "arguments": {
           "type": "array",
-          "items": { "$ref": "#/$defs/bodyPredicate" }
+          "items": {
+            "$ref": "#/$defs/bodyPredicate"
+          }
         }
       },
       "additionalProperties": false
     },
     "broadcastRule": {
       "type": "object",
-      "required": ["name"],
+      "required": [
+        "name"
+      ],
       "properties": {
-        "name": { "$ref": "#/$defs/policyNameSelector" },
-        "path": { "$ref": "#/$defs/pathPattern" },
-        "interface": { "$ref": "#/$defs/interfaceName" },
-        "member": { "$ref": "#/$defs/memberName" }
+        "name": {
+          "$ref": "#/$defs/policyNameSelector"
+        },
+        "path": {
+          "$ref": "#/$defs/pathPattern"
+        },
+        "interface": {
+          "$ref": "#/$defs/interfaceName"
+        },
+        "member": {
+          "$ref": "#/$defs/memberName"
+        }
       },
       "additionalProperties": false
     },
     "clientBroadcastSignalRule": {
       "description": "Matches a destination-less signal sent by the proxy client to its backend. No client match subscription is required.",
       "type": "object",
-      "required": ["interface", "member"],
+      "required": [
+        "interface",
+        "member"
+      ],
       "properties": {
-        "path": { "$ref": "#/$defs/pathPattern" },
-        "interface": { "$ref": "#/$defs/interfaceName" },
-        "member": { "$ref": "#/$defs/memberName" }
+        "path": {
+          "$ref": "#/$defs/pathPattern"
+        },
+        "interface": {
+          "$ref": "#/$defs/interfaceName"
+        },
+        "member": {
+          "$ref": "#/$defs/memberName"
+        }
       },
       "additionalProperties": false
     },
     "clientDestinationSelector": {
-      "description": "Destination exact, namespace, and pid_id selectors match a well-known name only after the selected backend confirms that the source name belongs to the current client. A pid_id destination compares the client-visible name PID with the client's trusted namespace PID from NSpid and fails closed when that PID is missing or zero. Unique matches only that client's backend unique name.",
+      "description": "Destination exact, namespace, and pid_id selectors match a well-known name after the selected backend confirms its owner. The unique selector matches a backend unique name. inbound.peer additionally requires the destination to be an active client of the current listener on that backend.",
       "oneOf": [
-        { "$ref": "#/$defs/namePattern" },
+        {
+          "$ref": "#/$defs/namePattern"
+        },
         {
           "type": "object",
-          "required": ["kind"],
-          "properties": { "kind": { "const": "unique" } },
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unique"
+            }
+          },
           "additionalProperties": false
         }
       ]
     },
     "callbackRule": {
       "type": "object",
-      "required": ["sender", "destination", "interface", "member"],
+      "required": [
+        "sender",
+        "destination",
+        "interface",
+        "member"
+      ],
       "properties": {
-        "sender": { "$ref": "#/$defs/policyNameSelector" },
-        "destination": { "$ref": "#/$defs/clientDestinationSelector" },
-        "path": { "$ref": "#/$defs/pathPattern" },
-        "interface": { "$ref": "#/$defs/interfaceName" },
-        "member": { "$ref": "#/$defs/memberName" }
+        "sender": {
+          "$ref": "#/$defs/policyNameSelector"
+        },
+        "destination": {
+          "$ref": "#/$defs/clientDestinationSelector"
+        },
+        "path": {
+          "$ref": "#/$defs/pathPattern"
+        },
+        "interface": {
+          "$ref": "#/$defs/interfaceName"
+        },
+        "member": {
+          "$ref": "#/$defs/memberName"
+        }
       },
       "additionalProperties": false
     },
     "unicastSignalRule": {
       "type": "object",
-      "required": ["sender", "destination", "interface", "member"],
+      "required": [
+        "sender",
+        "destination",
+        "interface",
+        "member"
+      ],
       "properties": {
-        "sender": { "$ref": "#/$defs/policyNameSelector" },
-        "destination": { "$ref": "#/$defs/clientDestinationSelector" },
-        "path": { "$ref": "#/$defs/pathPattern" },
-        "interface": { "$ref": "#/$defs/interfaceName" },
-        "member": { "$ref": "#/$defs/memberName" }
+        "sender": {
+          "$ref": "#/$defs/policyNameSelector"
+        },
+        "destination": {
+          "$ref": "#/$defs/clientDestinationSelector"
+        },
+        "path": {
+          "$ref": "#/$defs/pathPattern"
+        },
+        "interface": {
+          "$ref": "#/$defs/interfaceName"
+        },
+        "member": {
+          "$ref": "#/$defs/memberName"
+        }
       },
       "additionalProperties": false
     },
@@ -220,26 +392,79 @@
       "oneOf": [
         {
           "type": "object",
-          "required": ["index", "signature", "equals"],
+          "required": [
+            "index",
+            "signature",
+            "equals"
+          ],
           "properties": {
-            "index": { "type": "integer", "minimum": 0, "maximum": 254 },
-            "signature": { "enum": ["s", "o", "g", "b", "y", "n", "q", "i", "u", "x", "t"] },
-            "equals": { "type": ["string", "boolean", "integer"] }
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 254
+            },
+            "signature": {
+              "enum": [
+                "s",
+                "o",
+                "g",
+                "b",
+                "y",
+                "n",
+                "q",
+                "i",
+                "u",
+                "x",
+                "t"
+              ]
+            },
+            "equals": {
+              "type": [
+                "string",
+                "boolean",
+                "integer"
+              ]
+            }
           },
           "additionalProperties": false
         },
         {
           "type": "object",
-          "required": ["index", "signature", "range"],
+          "required": [
+            "index",
+            "signature",
+            "range"
+          ],
           "properties": {
-            "index": { "type": "integer", "minimum": 0, "maximum": 254 },
-            "signature": { "enum": ["y", "n", "q", "i", "u", "x", "t"] },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 254
+            },
+            "signature": {
+              "enum": [
+                "y",
+                "n",
+                "q",
+                "i",
+                "u",
+                "x",
+                "t"
+              ]
+            },
             "range": {
               "type": "object",
-              "required": ["min", "max"],
+              "required": [
+                "min",
+                "max"
+              ],
               "properties": {
-                "min": { "type": "integer" },
-                "max": { "type": "integer" }
+                "min": {
+                  "type": "integer"
+                },
+                "max": {
+                  "type": "integer"
+                }
               },
               "additionalProperties": false
             }
@@ -251,44 +476,107 @@
     "policy": {
       "type": "object",
       "properties": {
-        "see": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
-        "talk": { "type": "array", "items": { "$ref": "#/$defs/policyNameSelector" } },
-        "activation": { "$ref": "#/$defs/activation" },
-        "own": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
-        "client_calls": { "type": "array", "items": { "$ref": "#/$defs/callRule" } },
-        "client_broadcast_signals": { "type": "array", "items": { "$ref": "#/$defs/clientBroadcastSignalRule" } },
-        "backend_broadcast_signals": { "type": "array", "items": { "$ref": "#/$defs/broadcastRule" } },
-        "backend_callbacks": { "type": "array", "items": { "$ref": "#/$defs/callbackRule" } },
-        "backend_unicast_signals": { "type": "array", "items": { "$ref": "#/$defs/unicastSignalRule" } }
+        "see": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/policyNameSelector"
+          }
+        },
+        "talk": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/policyNameSelector"
+          }
+        },
+        "activation": {
+          "$ref": "#/$defs/activation"
+        },
+        "own": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/namePattern"
+          }
+        },
+        "client_calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/callRule"
+          }
+        },
+        "client_broadcast_signals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/clientBroadcastSignalRule"
+          }
+        },
+        "backend_broadcast_signals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/broadcastRule"
+          }
+        },
+        "inbound": {
+          "$ref": "#/$defs/inboundPolicy"
+        }
       },
       "additionalProperties": false
     },
     "route": {
       "type": "object",
-      "required": ["name", "backend"],
+      "required": [
+        "name",
+        "backend"
+      ],
       "properties": {
-        "name": { "$ref": "#/$defs/namePattern" },
-        "backend": { "$ref": "#/$defs/identifier" }
+        "name": {
+          "$ref": "#/$defs/namePattern"
+        },
+        "backend": {
+          "$ref": "#/$defs/identifier"
+        }
       },
       "additionalProperties": false
     },
     "alias": {
       "type": "object",
-      "required": ["backend", "source", "visible"],
+      "required": [
+        "backend",
+        "source",
+        "visible"
+      ],
       "properties": {
-        "backend": { "$ref": "#/$defs/identifier" },
-        "source": { "$ref": "#/$defs/busName" },
-        "visible": { "$ref": "#/$defs/busName" }
+        "backend": {
+          "$ref": "#/$defs/identifier"
+        },
+        "source": {
+          "$ref": "#/$defs/busName"
+        },
+        "visible": {
+          "$ref": "#/$defs/busName"
+        }
       },
       "additionalProperties": false
     },
     "dynamicPolicy": {
       "type": "object",
-      "required": ["socket_path", "timeout_ms"],
+      "required": [
+        "socket_path",
+        "timeout_ms"
+      ],
       "properties": {
-        "socket_path": { "type": "string", "minLength": 1 },
-        "timeout_ms": { "type": "integer", "minimum": 1 },
-        "allowed_uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "socket_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "allowed_uid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
         "max_frame_bytes": {
           "type": "integer",
           "minimum": 1,
@@ -300,109 +588,311 @@
     "logConfig": {
       "type": "object",
       "description": "Version 1 proxy configuration with the redesigned logging contract. Existing version 1 files using log.events must migrate to log.categories; the configuration version remains 1.",
-      "required": ["level", "format", "categories"],
+      "required": [
+        "level",
+        "format",
+        "categories"
+      ],
       "properties": {
-        "level": { "enum": ["error", "warn", "info", "debug", "trace"] },
-        "format": { "enum": ["text", "json"] },
+        "level": {
+          "enum": [
+            "error",
+            "warn",
+            "info",
+            "debug",
+            "trace"
+          ]
+        },
+        "format": {
+          "enum": [
+            "text",
+            "json"
+          ]
+        },
         "categories": {
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
           "items": {
-            "enum": ["lifecycle", "connection", "authentication", "backend", "routing", "policy", "dynamic_policy", "protocol", "resource", "message", "logging"]
+            "enum": [
+              "lifecycle",
+              "connection",
+              "authentication",
+              "backend",
+              "routing",
+              "policy",
+              "dynamic_policy",
+              "protocol",
+              "resource",
+              "message",
+              "logging"
+            ]
           }
         },
         "message_headers": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "enum": ["path", "interface", "member", "sender", "destination"] }
+          "items": {
+            "enum": [
+              "path",
+              "interface",
+              "member",
+              "sender",
+              "destination"
+            ]
+          }
         }
       },
       "additionalProperties": false
     },
     "proxy": {
       "type": "object",
-      "required": ["name", "listener", "mode"],
+      "required": [
+        "name",
+        "listener",
+        "mode"
+      ],
       "properties": {
-        "name": { "$ref": "#/$defs/identifier" },
-        "listener": { "$ref": "#/$defs/listener" },
-        "mode": { "enum": ["opaque", "filter"] },
-        "default_backend": { "$ref": "#/$defs/identifier" },
+        "name": {
+          "$ref": "#/$defs/identifier"
+        },
+        "listener": {
+          "$ref": "#/$defs/listener"
+        },
+        "mode": {
+          "enum": [
+            "opaque",
+            "filter"
+          ]
+        },
+        "default_backend": {
+          "$ref": "#/$defs/identifier"
+        },
         "routes": {
           "description": "Filter routes may target distinct physical backends; the runtime merges their visible bus name view. Opaque mode rejects routes.",
           "type": "array",
-          "items": { "$ref": "#/$defs/route" }
+          "items": {
+            "$ref": "#/$defs/route"
+          }
         },
-        "deny": { "type": "array", "items": { "$ref": "#/$defs/namePattern" } },
-        "aliases": { "type": "array", "items": { "$ref": "#/$defs/alias" } },
-        "policy": { "$ref": "#/$defs/policy" },
-        "auth_identity": { "enum": ["proxy", "peer"] },
-        "log": { "$ref": "#/$defs/logConfig" },
-        "dynamic_policy": { "$ref": "#/$defs/dynamicPolicy" }
+        "deny": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/namePattern"
+          }
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/alias"
+          }
+        },
+        "policy": {
+          "$ref": "#/$defs/policy"
+        },
+        "auth_identity": {
+          "enum": [
+            "proxy",
+            "peer"
+          ]
+        },
+        "log": {
+          "$ref": "#/$defs/logConfig"
+        },
+        "dynamic_policy": {
+          "$ref": "#/$defs/dynamicPolicy"
+        }
       },
       "allOf": [
         {
           "if": {
-            "properties": { "mode": { "const": "opaque" } },
-            "required": ["mode"]
+            "properties": {
+              "mode": {
+                "const": "opaque"
+              }
+            },
+            "required": [
+              "mode"
+            ]
           },
           "then": {
-            "required": ["default_backend"],
+            "required": [
+              "default_backend"
+            ],
             "properties": {
-              "routes": { "maxItems": 0 },
-              "deny": { "maxItems": 0 },
-              "aliases": { "maxItems": 0 }
+              "routes": {
+                "maxItems": 0
+              },
+              "deny": {
+                "maxItems": 0
+              },
+              "aliases": {
+                "maxItems": 0
+              }
             },
             "not": {
               "anyOf": [
-                { "required": ["policy"] },
-                { "required": ["dynamic_policy"] }
+                {
+                  "required": [
+                    "policy"
+                  ]
+                },
+                {
+                  "required": [
+                    "dynamic_policy"
+                  ]
+                }
               ]
             }
           },
-          "else": { "required": ["policy", "default_backend"] }
+          "else": {
+            "required": [
+              "policy",
+              "default_backend"
+            ]
+          }
         }
       ],
       "additionalProperties": false
     },
-    "positiveInteger": { "type": "integer", "minimum": 1 },
+    "positiveInteger": {
+      "type": "integer",
+      "minimum": 1
+    },
     "limits": {
       "type": "object",
       "properties": {
-        "max_connections": { "$ref": "#/$defs/positiveInteger" },
-        "max_names_per_backend": { "$ref": "#/$defs/positiveInteger" },
+        "max_connections": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "max_names_per_backend": {
+          "$ref": "#/$defs/positiveInteger"
+        },
         "max_message_bytes": {
           "type": "integer",
           "minimum": 1,
           "maximum": 134217728
         },
-        "max_fds_per_message": { "$ref": "#/$defs/positiveInteger" },
+        "max_fds_per_message": {
+          "$ref": "#/$defs/positiveInteger"
+        },
         "max_queued_fds_per_session": {
           "description": "Per-session total of input ancillary bundles, the frame being processed, output queues, and backend fanout copies.",
           "type": "integer",
           "minimum": 1,
           "maximum": 65536
         },
-        "max_queued_bytes_per_direction": { "$ref": "#/$defs/positiveInteger" },
+        "max_queued_bytes_per_direction": {
+          "$ref": "#/$defs/positiveInteger"
+        },
         "max_total_queued_bytes": {
           "description": "Per-session estimate includes output queue limits, one maximum input frame buffer per stream, and one in-flight read chunk per input stream.",
           "$ref": "#/$defs/positiveInteger"
         },
-        "max_pending_replies_per_session": { "$ref": "#/$defs/positiveInteger" },
-        "max_args_bytes": { "$ref": "#/$defs/positiveInteger" },
-        "max_args_count": { "$ref": "#/$defs/positiveInteger" },
-        "max_auth_line_bytes": { "$ref": "#/$defs/positiveInteger" },
+        "max_pending_replies_per_session": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "max_args_bytes": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "max_args_count": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "max_auth_line_bytes": {
+          "$ref": "#/$defs/positiveInteger"
+        },
         "max_auth_buffer_bytes": {
           "description": "Must be at least max_auth_line_bytes plus two bytes for CRLF.",
           "$ref": "#/$defs/positiveInteger"
         },
-        "auth_timeout_ms": { "$ref": "#/$defs/positiveInteger" },
+        "auth_timeout_ms": {
+          "$ref": "#/$defs/positiveInteger"
+        },
         "reply_timeout_ms": {
           "description": "Shared deadline for each filtered reply and the complete owner tracker initialization. Defaults to 300000 ms.",
           "$ref": "#/$defs/positiveInteger"
         },
-        "policy_timeout_ms": { "$ref": "#/$defs/positiveInteger" },
-        "drain_timeout_ms": { "$ref": "#/$defs/positiveInteger" }
+        "policy_timeout_ms": {
+          "$ref": "#/$defs/positiveInteger"
+        },
+        "drain_timeout_ms": {
+          "$ref": "#/$defs/positiveInteger"
+        }
+      },
+      "additionalProperties": false
+    },
+    "peerMessageRule": {
+      "description": "Matches a method call or directed signal between two active clients connected through the same filtered listener and backend. Every configured endpoint and header field must match. The optional signature is an exact D-Bus message signature.",
+      "type": "object",
+      "required": [
+        "sender",
+        "destination",
+        "interface",
+        "member"
+      ],
+      "properties": {
+        "sender": {
+          "$ref": "#/$defs/policyNameSelector"
+        },
+        "destination": {
+          "$ref": "#/$defs/clientDestinationSelector"
+        },
+        "path": {
+          "$ref": "#/$defs/pathPattern"
+        },
+        "interface": {
+          "$ref": "#/$defs/interfaceName"
+        },
+        "member": {
+          "$ref": "#/$defs/memberName"
+        },
+        "signature": {
+          "type": "string",
+          "maxLength": 255
+        }
+      },
+      "additionalProperties": false
+    },
+    "inboundPolicy": {
+      "description": "Inbound permissions are separated by source boundary. Backend rules authorize ordinary backend service traffic. Peer rules authorize messages between active clients of this filtered listener on the same backend.",
+      "type": "object",
+      "properties": {
+        "backend": {
+          "type": "object",
+          "properties": {
+            "method_calls": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/callbackRule"
+              }
+            },
+            "unicast_signals": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/unicastSignalRule"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "peer": {
+          "type": "object",
+          "properties": {
+            "method_calls": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/peerMessageRule"
+              }
+            },
+            "unicast_signals": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/peerMessageRule"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
       },
       "additionalProperties": false
     }

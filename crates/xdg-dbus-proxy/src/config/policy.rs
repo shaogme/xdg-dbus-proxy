@@ -1,7 +1,7 @@
 use proxy_policy::{
     AccessLevel, ActivationRule, BodyPredicate, BroadcastRule, ClientBroadcastSignalRule,
     ClientDestinationSelector, InboundRule, MessageRule, NamePattern, NamePatternKind, PathPattern,
-    PathPatternKind, Policy, PolicyNameSelector, PredicateValue,
+    PathPatternKind, PeerMessageRule, Policy, PolicyNameSelector, PredicateValue,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{Number, Value};
@@ -164,6 +164,44 @@ struct InboundRuleFile {
     member: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerMessageRuleFile {
+    sender: PolicyNameSelectorFile,
+    destination: ClientDestinationSelectorFile,
+    path: Option<PathPatternFile>,
+    interface: String,
+    member: String,
+    signature: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackendInboundFile {
+    #[serde(default)]
+    method_calls: Vec<InboundRuleFile>,
+    #[serde(default)]
+    unicast_signals: Vec<InboundRuleFile>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerInboundFile {
+    #[serde(default)]
+    method_calls: Vec<PeerMessageRuleFile>,
+    #[serde(default)]
+    unicast_signals: Vec<PeerMessageRuleFile>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InboundFile {
+    #[serde(default)]
+    backend: BackendInboundFile,
+    #[serde(default)]
+    peer: PeerInboundFile,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PolicyFile {
@@ -181,9 +219,7 @@ pub(super) struct PolicyFile {
     #[serde(default)]
     backend_broadcast_signals: Vec<BroadcastRuleFile>,
     #[serde(default)]
-    backend_callbacks: Vec<InboundRuleFile>,
-    #[serde(default)]
-    backend_unicast_signals: Vec<InboundRuleFile>,
+    inbound: InboundFile,
 }
 
 pub(super) struct PolicyConfig;
@@ -230,11 +266,17 @@ impl PolicyConfig {
             .map_err(|error| format!("invalid backend broadcast signal rule: {error:?}"))?;
             result.add_backend_broadcast_signal_rule(BroadcastRule::new(rule));
         }
-        for callback in policy.backend_callbacks {
-            result.add_backend_callback_rule(convert_inbound_rule(callback)?);
+        for callback in policy.inbound.backend.method_calls {
+            result.add_backend_method_call_rule(convert_inbound_rule(callback)?);
         }
-        for signal in policy.backend_unicast_signals {
+        for signal in policy.inbound.backend.unicast_signals {
             result.add_backend_unicast_signal_rule(convert_inbound_rule(signal)?);
+        }
+        for call in policy.inbound.peer.method_calls {
+            result.add_peer_method_call_rule(convert_peer_message_rule(call)?);
+        }
+        for signal in policy.inbound.peer.unicast_signals {
+            result.add_peer_unicast_signal_rule(convert_peer_message_rule(signal)?);
         }
         Ok(result)
     }
@@ -269,7 +311,41 @@ fn convert_activation_selector(selector: ActivationSelectorFile) -> Result<Activ
 }
 
 fn convert_inbound_rule(rule: InboundRuleFile) -> Result<InboundRule, String> {
-    let destination = match rule.destination {
+    let destination = convert_client_destination_selector(rule.destination)?;
+    InboundRule::new(
+        convert_policy_name_selector(rule.sender)?,
+        destination,
+        rule.path.map(convert_path_pattern).transpose()?,
+        rule.interface,
+        rule.member,
+    )
+    .map_err(|error| format!("invalid inbound rule: {error:?}"))
+}
+
+fn convert_peer_message_rule(rule: PeerMessageRuleFile) -> Result<PeerMessageRule, String> {
+    let PeerMessageRuleFile {
+        sender,
+        destination,
+        path,
+        interface,
+        member,
+        signature,
+    } = rule;
+    PeerMessageRule::new(
+        convert_policy_name_selector(sender)?,
+        convert_client_destination_selector(destination)?,
+        path.map(convert_path_pattern).transpose()?,
+        interface,
+        member,
+    )
+    .and_then(|rule| rule.with_signature(signature))
+    .map_err(|error| format!("invalid peer message rule: {error:?}"))
+}
+
+fn convert_client_destination_selector(
+    selector: ClientDestinationSelectorFile,
+) -> Result<ClientDestinationSelector, String> {
+    Ok(match selector {
         ClientDestinationSelectorFile::Exact { base } => {
             convert_client_destination_pattern(NamePatternKind::Exact, base)?
         }
@@ -280,15 +356,7 @@ fn convert_inbound_rule(rule: InboundRuleFile) -> Result<InboundRule, String> {
             convert_client_destination_pattern(NamePatternKind::PidId, base)?
         }
         ClientDestinationSelectorFile::Unique => ClientDestinationSelector::Unique,
-    };
-    InboundRule::new(
-        convert_policy_name_selector(rule.sender)?,
-        destination,
-        rule.path.map(convert_path_pattern).transpose()?,
-        rule.interface,
-        rule.member,
-    )
-    .map_err(|error| format!("invalid inbound rule: {error:?}"))
+    })
 }
 
 fn convert_client_broadcast_signal_rule(

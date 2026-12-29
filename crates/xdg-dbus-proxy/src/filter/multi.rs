@@ -15,7 +15,9 @@ use dbus_wire::{Frame, Header, MessageBuilder, MessageKind};
 use proxy_policy::{AccessLevel, NameOwnerChange, PolicyContext, RouteError, Router};
 use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor, OutboundFrame};
 
-use self::virtual_bus::{VirtualBusContext, VirtualBusState, VirtualManagementCall};
+use self::virtual_bus::{
+    HelloBackendState, VirtualBusContext, VirtualBusState, VirtualManagementCall,
+};
 use fanout::{
     FanoutCall, FanoutCallKind, FanoutCallStarter, FanoutCompletion, FanoutCompletionContext,
     FanoutResponse, FanoutStartContext, MatchChangeOperation,
@@ -23,18 +25,11 @@ use fanout::{
 
 use crate::{
     filter::{
-        processor::{BUS_ERROR_NAME_NOT_FOUND, FilterProcessor},
+        processor::{BUS_ERROR_NAME_NOT_FOUND, FilterProcessor, VirtualSenderContext},
         shared::{BUS_NAME, FrameTools},
     },
     logging::{LogDecision, PolicyLogReason},
 };
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum HelloBackendState {
-    WaitingForHello,
-    WaitingForTracker,
-    Failed,
-}
 
 pub(crate) struct MultiFilterProcessor {
     processors: Vec<FilterProcessor>,
@@ -269,14 +264,16 @@ impl MultiFilterProcessor {
         {
             let target = if name.starts_with(':') {
                 let Some(backend) = self.virtual_bus.backend_for_client_unique_name(&name) else {
-                    self.log_route_denied(PolicyLogReason::NoRoute);
+                    self.fanout_completion()
+                        .log_route_denied(PolicyLogReason::NoRoute);
                     return self.denied_management_query(&header);
                 };
                 let Some(backend_name) = self
                     .virtual_bus
                     .backend_name_for_client_unique_name(&backend, &name)
                 else {
-                    self.log_route_denied(PolicyLogReason::NoRoute);
+                    self.fanout_completion()
+                        .log_route_denied(PolicyLogReason::NoRoute);
                     return self.denied_management_query(&header);
                 };
                 let body = MessageBuilder::encode_string(&backend_name, header.byte_order())
@@ -290,11 +287,12 @@ impl MultiFilterProcessor {
                     Ok(target) => target,
                     Err(error) => {
                         let reason = multi_route_error_reason(&error);
-                        self.log_route_denied(reason);
+                        self.fanout_completion().log_route_denied(reason);
                         return self.denied_management_query(&header);
                     }
                 };
-                self.log_route_selected(&target.backend, PolicyLogReason::Destination);
+                self.fanout_completion()
+                    .log_route_selected(&target.backend, PolicyLogReason::Destination);
                 (target.backend, frame)
             };
             let Some(&backend_index) = self.backend_indexes.get(&target.0) else {
@@ -327,7 +325,8 @@ impl MultiFilterProcessor {
             let target = match self.router.route(Some(&name)) {
                 Ok(target) => target,
                 Err(_) => {
-                    self.log_route_denied(PolicyLogReason::NoRoute);
+                    self.fanout_completion()
+                        .log_route_denied(PolicyLogReason::NoRoute);
                     return FrameTools::synthetic_error(
                         &header,
                         "org.freedesktop.DBus.Error.AccessDenied",
@@ -337,7 +336,8 @@ impl MultiFilterProcessor {
                     );
                 }
             };
-            self.log_route_selected(&target.backend, PolicyLogReason::Destination);
+            self.fanout_completion()
+                .log_route_selected(&target.backend, PolicyLogReason::Destination);
             let Some(&backend_index) = self.backend_indexes.get(&target.backend) else {
                 return Err(Error::new(
                     ErrorKind::InvalidData,
@@ -383,7 +383,7 @@ impl MultiFilterProcessor {
     }
 
     fn denied_management_query(&mut self, request: &Header) -> Result<Vec<OutboundFrame>> {
-        self.log_policy_decision(
+        self.fanout_completion().log_policy_decision(
             LogDecision::Synthetic,
             PolicyLogReason::VirtualManagementDecision,
         );
@@ -419,6 +419,8 @@ impl MultiFilterProcessor {
             let processor = &context.processors[default_index];
             let policy_context = PolicyContext {
                 owners: &owners,
+                peers: None,
+                endpoint: None,
                 client_unique_name: processor.client_unique_name(),
                 client_host_process_id: processor.client_host_process_id(),
                 client_namespace_process_id: processor.client_namespace_process_id(),
@@ -435,7 +437,7 @@ impl MultiFilterProcessor {
             (visible, owner)
         };
         let serial = self.allocate_client_serial()?;
-        self.log_policy_decision(
+        self.fanout_completion().log_policy_decision(
             if visible {
                 LogDecision::Synthetic
             } else {
@@ -477,26 +479,6 @@ impl MultiFilterProcessor {
             })?,
             Vec::new(),
         )])
-    }
-
-    fn log_policy_decision(&self, decision: LogDecision, reason: PolicyLogReason) {
-        self.processors[self.backend_indexes[&self.default_backend]].log_policy_decision(
-            "client_to_backend",
-            decision,
-            reason,
-            None,
-        );
-    }
-
-    fn log_route_denied(&self, reason: PolicyLogReason) {
-        let processor = &self.processors[self.backend_indexes[&self.default_backend]];
-        processor.log_route_denied(reason);
-        processor.log_policy_decision("client_to_backend", LogDecision::Deny, reason, None);
-    }
-
-    fn log_route_selected(&self, backend: &str, reason: PolicyLogReason) {
-        self.processors[self.backend_indexes[&self.default_backend]]
-            .log_route_selected(backend, reason);
     }
 
     async fn process_client_broadcast(
@@ -596,8 +578,23 @@ impl MultiFilterProcessor {
         };
         let request_serial = frame.header().serial();
         let expects_reply = frame.header().flags() & 1 == 0;
+        let client_virtual_unique_name = self.processors[backend_index]
+            .client_unique_name()
+            .and_then(|unique| {
+                self.virtual_bus
+                    .client_name_for_backend_unique_name(&self.backend_names[backend_index], unique)
+            })
+            .map(str::to_owned);
         let outputs = self.processors[backend_index]
-            .process(direction, frame, descriptors)
+            .process_with_virtual_sender(
+                direction,
+                frame,
+                descriptors,
+                Some(VirtualSenderContext {
+                    client_virtual_sender: None,
+                    client_virtual_unique_name,
+                }),
+            )
             .await?;
         let forwarded = outputs
             .iter()
@@ -627,13 +624,23 @@ impl MultiFilterProcessor {
                     .client_name_for_backend_unique_name(&self.backend_names[backend_index], sender)
             })
             .map(str::to_owned);
+        let client_virtual_unique_name = self.processors[backend_index]
+            .client_unique_name()
+            .and_then(|unique| {
+                self.virtual_bus
+                    .client_name_for_backend_unique_name(&self.backend_names[backend_index], unique)
+            })
+            .map(str::to_owned);
         let owner_change = VirtualBusState::decode_owner_change(&frame)?;
         let mut outputs = self.processors[backend_index]
             .process_with_virtual_sender(
                 FrameDirection::BackendToClientAt(backend_index),
                 frame,
                 descriptors,
-                client_virtual_sender,
+                Some(VirtualSenderContext {
+                    client_virtual_sender,
+                    client_virtual_unique_name,
+                }),
             )
             .await?;
         self.sync_unique_name_additions()?;
@@ -819,7 +826,7 @@ mod tests {
     use dbus_wire::{BodyValue, ByteOrder, Frame, MatchRule, MessageBuilder, MessageKind};
     use proxy_policy::{
         AccessLevel, ActivationRule, AliasSpec, NameOwnerChange, NamePattern, NamePatternKind,
-        Policy, RouteRule, Router, SharedOwnerTracker,
+        PeerRegistry, Policy, RouteRule, Router, SharedOwnerTracker,
     };
     use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor, OutboundFrame};
     use tokio::time::sleep;
@@ -877,6 +884,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners,
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap()
     }
@@ -904,6 +913,8 @@ mod tests {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners,
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap()
     }
@@ -1620,6 +1631,8 @@ mod tests {
                     session_id: 0,
                     logger: LogHandle::disabled("test"),
                     owners,
+                    peers: PeerRegistry::new(),
+                    client_virtual_unique_name: None,
                 })
                 .unwrap(),
             )
@@ -1743,6 +1756,8 @@ mod tests {
                     session_id: 0,
                     logger: LogHandle::disabled("test"),
                     owners,
+                    peers: PeerRegistry::new(),
+                    client_virtual_unique_name: None,
                 })
                 .unwrap();
                 (backend.to_owned(), processor)
@@ -1829,6 +1844,8 @@ mod tests {
                     session_id: 0,
                     logger: LogHandle::disabled("test"),
                     owners,
+                    peers: PeerRegistry::new(),
+                    client_virtual_unique_name: None,
                 })
                 .unwrap();
                 (backend.to_owned(), processor)

@@ -199,13 +199,13 @@ well-known name can contribute the corresponding `SEE` or `TALK` level to its
 current unique owner. Policy selectors can also match any valid unique name
 directly.
 
-For access, `client_calls`, `backend_broadcast_signals`, and backend callback
-and unicast-signal sender selectors, a `pid_id` pattern compares the name PID with the resolved
+For access, `client_calls`, `backend_broadcast_signals`, and backend inbound
+and peer sender selectors, a `pid_id` pattern compares the name PID with the resolved
 owner-side PID. The current client's names use the accepted socket's
 host-visible PID; other owners use the PID recorded by the backend owner
 tracker. The item's ID does not affect identity matching.
 
-Callback and unicast-signal well-known destination selectors compare the
+Backend inbound well-known destination selectors compare the
 client-visible name PID with the current client's namespace PID. The selected
 backend's complete owner snapshot must first confirm that the source name
 belongs to the client. Alias rules use the visible alias for name matching and
@@ -289,12 +289,41 @@ signals are routed and authorized before backend forwarding. Client-originated
 broadcast signals are checked against `client_broadcast_signals` before each
 backend receives its copy. Backend method calls and unicast signals may target the client's backend unique name or a well-known
 name that the current backend's owner tracker maps to that client. The target
-check is separate from the sender check. Explicit `TALK` permits either type;
-otherwise the matching `backend_callbacks` or `backend_unicast_signals` rule
-must authorize it.
+check is separate from the sender check. Explicit `TALK` permits ordinary
+backend service traffic; otherwise `policy.inbound.backend.method_calls` or
+`policy.inbound.backend.unicast_signals` authorizes the matching message type.
+The former top-level callback arrays are rejected under configuration version
+1 and move to those nested fields.
+
+Each filtered listener owns a separate active-peer registry. A backend unique
+name enters it only after that session's `Hello` reply succeeds, and leaves on
+session cleanup or an observed unique-name disconnect. Registrations are keyed
+by backend and carry a token so delayed cleanup cannot remove a newer entry.
+The registry is separate from the shared owner tracker: it proves listener
+membership but grants no message access by itself.
+
+For a client-to-backend call or directed signal, the proxy resolves a
+well-known alias on the selected backend, confirms the current owner, and
+checks whether that owner has an active registration in this listener. For a
+backend-to-client directed message, it resolves the bus sender and current
+target the same way. If both endpoints are listener peers on the same backend,
+the matching `policy.inbound.peer.method_calls` or
+`policy.inbound.peer.unicast_signals` rule is the only authorization path.
+TALK, OWN, and ordinary backend rules cannot bypass it. Peer rules match the
+resolved endpoints' visible names and the configured path, interface, member,
+and optional exact message signature. An incomplete owner snapshot, unknown
+unique name, transfer, disconnect, or cross-backend pair fails closed.
+
+Single-backend unique destinations resolve through that backend's owner
+tracker. In multi-backend mode, `GetNameOwner` returns a session-scoped virtual
+unique name, which is translated back only through its current backend mapping.
+The peer registry then restricts peer authorization to active sessions on
+that same listener and backend. Replies continue through the existing
+backend, sender, destination, serial, and deadline correlation checks.
 Well-known owner checks and sender-name enumeration require a complete owner
 snapshot and fail closed while the snapshot is pending or has failed. Unique
-name comparisons do not require the owner table. Ownership transfers take
+name selector comparisons do not require the owner table, while unique
+destination routing and peer identity resolution do. Ownership transfers take
 effect immediately, and each backend uses its own owner tracker. Alias and
 PID checks use the source identity from that backend before the allowed
 message's sender is rewritten for the client.
@@ -430,7 +459,8 @@ empty by default.
 The primary executable flow is `cli.rs` → `config.rs` / `runtime.rs` →
 `runtime/session.rs`. Filtering is centered on `filter/processor.rs` for a
 single backend and `filter/multi.rs` plus its `multi/` modules for merged
-sessions. The reusable policy and wire behavior lives in `proxy-policy`,
+sessions. Listener-scoped peer registration starts in `runtime/serve.rs` and
+flows through `runtime/session.rs`. The reusable policy and wire behavior lives in `proxy-policy`,
 `proxy-runtime`, `proxy-transport`, and `dbus-wire` respectively.
 
 The repository's executable behavior is exercised by `tests/e2e/`, including

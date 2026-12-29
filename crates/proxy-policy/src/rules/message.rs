@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, HashSet};
 use dbus_wire::{BodyValue, Header, MessageKind};
 
 use super::{PolicyError, validation::RuleValidation};
-use crate::{ArgumentValue, BodyPredicate, NamePattern, PathPattern, PolicyNameSelector};
+use crate::{
+    ArgumentValue, BodyPredicate, NamePattern, OwnerTracker, PathPattern, PolicyNameSelector,
+    Router,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MessageRule {
@@ -40,6 +43,25 @@ pub struct InboundRule {
     path: Option<PathPattern>,
     interface: String,
     member: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PeerMessageRule {
+    sender: PolicyNameSelector,
+    destination: ClientDestinationSelector,
+    path: Option<PathPattern>,
+    interface: String,
+    member: String,
+    signature: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndpointIdentity {
+    backend: String,
+    physical_unique_name: String,
+    visible_unique_name: String,
+    visible_well_known_names: Vec<String>,
+    owner_snapshot_complete: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -354,6 +376,124 @@ impl InboundRule {
 
     pub(super) fn destination_selector(&self) -> &ClientDestinationSelector {
         &self.destination
+    }
+}
+
+impl PeerMessageRule {
+    pub fn new(
+        sender: impl Into<PolicyNameSelector>,
+        destination: ClientDestinationSelector,
+        path: Option<PathPattern>,
+        interface: impl Into<String>,
+        member: impl Into<String>,
+    ) -> Result<Self, PolicyError> {
+        let interface = interface.into();
+        if !RuleValidation::valid_dotted_identifier(&interface) {
+            return Err(PolicyError::InvalidInterface);
+        }
+        let member = member.into();
+        if !RuleValidation::valid_identifier(&member) {
+            return Err(PolicyError::InvalidMember);
+        }
+        Ok(Self {
+            sender: sender.into(),
+            destination,
+            path,
+            interface,
+            member,
+            signature: None,
+        })
+    }
+
+    pub fn with_signature(mut self, signature: Option<String>) -> Result<Self, PolicyError> {
+        if signature
+            .as_deref()
+            .is_some_and(|value| !Header::is_valid_signature(value))
+        {
+            return Err(PolicyError::InvalidMessageSignature);
+        }
+        self.signature = signature;
+        Ok(self)
+    }
+
+    pub(super) fn matches(&self, header: &Header) -> bool {
+        self.path
+            .as_ref()
+            .is_none_or(|pattern| header.path().is_some_and(|path| pattern.matches(path)))
+            && header.interface() == Some(self.interface.as_str())
+            && header.member() == Some(self.member.as_str())
+            && self
+                .signature
+                .as_deref()
+                .is_none_or(|signature| header.signature() == signature)
+    }
+
+    pub(super) fn sender(&self) -> &PolicyNameSelector {
+        &self.sender
+    }
+
+    pub(super) fn destination(&self) -> &ClientDestinationSelector {
+        &self.destination
+    }
+}
+
+impl EndpointIdentity {
+    pub fn resolve(
+        backend: &str,
+        physical_unique_name: &str,
+        visible_unique_name: Option<&str>,
+        owners: &OwnerTracker,
+        router: Option<&Router>,
+    ) -> Option<Self> {
+        if backend.is_empty() || !Header::is_valid_unique_name(physical_unique_name) {
+            return None;
+        }
+        let visible_unique_name = visible_unique_name.unwrap_or(physical_unique_name);
+        if !Header::is_valid_unique_name(visible_unique_name) {
+            return None;
+        }
+        let owner_snapshot_complete = owners.snapshot_complete();
+        let mut visible_well_known_names = Vec::new();
+        if owner_snapshot_complete {
+            for source in owners.names_owned_by(physical_unique_name) {
+                if !Header::is_valid_well_known_name(source) {
+                    continue;
+                }
+                let visible = router
+                    .and_then(|router| router.visible_alias_for(backend, source))
+                    .unwrap_or(source);
+                if !visible_well_known_names.iter().any(|name| name == visible) {
+                    visible_well_known_names.push(visible.to_owned());
+                }
+            }
+        }
+        Some(Self {
+            backend: backend.to_owned(),
+            physical_unique_name: physical_unique_name.to_owned(),
+            visible_unique_name: visible_unique_name.to_owned(),
+            visible_well_known_names,
+            owner_snapshot_complete,
+        })
+    }
+
+    pub fn backend(&self) -> &str {
+        &self.backend
+    }
+
+    pub fn physical_unique_name(&self) -> &str {
+        &self.physical_unique_name
+    }
+
+    pub fn visible_unique_name(&self) -> &str {
+        &self.visible_unique_name
+    }
+
+    pub fn visible_well_known_names(&self) -> &[String] {
+        &self.visible_well_known_names
+    }
+
+    pub fn owner_snapshot_complete(&self) -> bool {
+        self.owner_snapshot_complete
     }
 }
 

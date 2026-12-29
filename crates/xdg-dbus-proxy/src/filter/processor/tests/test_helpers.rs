@@ -3,7 +3,8 @@ use std::time::Duration;
 use crate::logging::LogHandle;
 use dbus_wire::{ByteOrder, MessageBuilder, MessageKind};
 use proxy_policy::{
-    AccessLevel, ActivationRule, NamePattern, NamePatternKind, Policy, Router, SharedOwnerTracker,
+    AccessLevel, ActivationRule, NamePattern, NamePatternKind, PeerRegistry, Policy, Router,
+    SharedOwnerTracker,
 };
 
 use super::super::{FilterProcessor, FilterProcessorOptions};
@@ -113,6 +114,8 @@ impl ProcessorTestHelpers {
             session_id: 0,
             logger: LogHandle::disabled("test"),
             owners: SharedOwnerTracker::new(32).unwrap(),
+            peers: PeerRegistry::new(),
+            client_virtual_unique_name: None,
         })
         .unwrap()
     }

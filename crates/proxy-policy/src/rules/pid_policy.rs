@@ -28,12 +28,22 @@ impl PidPolicyMatcher {
             Self::add_pid_selector(&mut patterns, rule.selector());
         }
         for rule in policy
-            .backend_callback_rules()
+            .backend_method_call_rules()
             .iter()
             .chain(policy.backend_unicast_signal_rules())
         {
             Self::add_pid_selector(&mut patterns, rule.sender_selector());
             if let Some(pattern) = rule.destination_selector().well_known_pattern() {
+                Self::add_pid_pattern(&mut patterns, pattern);
+            }
+        }
+        for rule in policy
+            .peer_method_call_rules()
+            .iter()
+            .chain(policy.peer_unicast_signal_rules())
+        {
+            Self::add_pid_selector(&mut patterns, rule.sender());
+            if let Some(pattern) = rule.destination().well_known_pattern() {
                 Self::add_pid_pattern(&mut patterns, pattern);
             }
         }

@@ -7,8 +7,8 @@ use std::{
 
 use dbus_wire::{Frame, Header, MatchRule};
 use proxy_policy::{
-    BusManagementCall, ManagementDecision, OwnerTracker, Policy, PolicyContext, Router,
-    SessionPolicyState, SharedOwnerTracker,
+    BusManagementCall, EndpointIdentity, ManagementDecision, OwnerTracker, PeerRegistry, Policy,
+    PolicyContext, Router, SessionPolicyState, SharedOwnerTracker,
 };
 use proxy_runtime::{
     DynamicPolicyClient, ExpectedDestination, ExpectedSender, ReplyExpectation, ReplyState,
@@ -37,8 +37,10 @@ pub(super) struct ClientCallState<'a> {
     pub(super) policy: &'a Policy,
     pub(super) router: &'a Router,
     pub(super) owners: &'a SharedOwnerTracker,
+    pub(super) peers: &'a PeerRegistry,
     pub(super) session: &'a mut SessionPolicyState,
     pub(super) client_unique_name: &'a Option<String>,
+    pub(super) client_virtual_unique_name: Option<&'a str>,
     pub(super) client_host_process_id: Option<u32>,
     pub(super) client_namespace_process_id: Option<u32>,
     pub(super) client_replies: &'a mut ReplyState,
@@ -57,8 +59,10 @@ pub(super) struct ClientCallProcessor<'a> {
     policy: &'a Policy,
     router: &'a Router,
     owners: &'a SharedOwnerTracker,
+    peers: &'a PeerRegistry,
     session: &'a mut SessionPolicyState,
     client_unique_name: &'a Option<String>,
+    client_virtual_unique_name: Option<&'a str>,
     client_host_process_id: Option<u32>,
     client_namespace_process_id: Option<u32>,
     client_replies: &'a mut ReplyState,
@@ -79,8 +83,10 @@ impl<'a> ClientCallProcessor<'a> {
             policy: state.policy,
             router: state.router,
             owners: state.owners,
+            peers: state.peers,
             session: state.session,
             client_unique_name: state.client_unique_name,
+            client_virtual_unique_name: state.client_virtual_unique_name,
             client_host_process_id: state.client_host_process_id,
             client_namespace_process_id: state.client_namespace_process_id,
             client_replies: state.client_replies,
@@ -111,6 +117,8 @@ impl<'a> ClientCallProcessor<'a> {
                 let owners = self.owners.read();
                 let context = PolicyContext {
                     owners: &owners,
+                    peers: Some(self.peers),
+                    endpoint: None,
                     client_unique_name: self.client_unique_name.as_deref(),
                     client_host_process_id: self.client_host_process_id,
                     client_namespace_process_id: self.client_namespace_process_id,
@@ -273,7 +281,7 @@ impl<'a> ClientCallProcessor<'a> {
             let route = if header.destination().is_none() {
                 self.router.route(None)
             } else {
-                ClientCallPolicy::route_destination(self.router, destination, &owners)
+                ClientCallPolicy::route_destination(self.router, destination, &owners, self.backend)
             };
             let activation_allowed = ClientCallPolicy::activation_allowed(
                 self.policy,
@@ -281,7 +289,24 @@ impl<'a> ClientCallProcessor<'a> {
                 header.destination(),
                 &route,
             );
-            let context = self.context(&owners);
+            let endpoint = self.client_unique_name.as_deref().and_then(|unique| {
+                EndpointIdentity::resolve(
+                    self.backend,
+                    unique,
+                    self.client_virtual_unique_name,
+                    &owners,
+                    Some(self.router),
+                )
+            });
+            let context = self.context(&owners, endpoint.as_ref());
+            let peer_message = header.destination().and_then(|target| {
+                let sender = endpoint.as_ref()?;
+                let destination = self.policy.resolve_peer_endpoint(target, context)?;
+                (sender.physical_unique_name() != destination.physical_unique_name()).then(|| {
+                    self.policy
+                        .allows_peer_message(sender, &destination, header, context)
+                })
+            });
             let policy_names = route
                 .as_ref()
                 .map(|target| {
@@ -313,6 +338,7 @@ impl<'a> ClientCallProcessor<'a> {
                 activation_allowed,
                 broad_access,
                 matching_rules,
+                peer_message,
             }
         };
         let decision = ClientCallPolicy::evaluate(CallPolicyContext {
@@ -326,6 +352,7 @@ impl<'a> ClientCallProcessor<'a> {
             activation_allowed: call_route.activation_allowed,
             broad_access: call_route.broad_access,
             matching_rules: call_route.matching_rules,
+            peer_message: call_route.peer_message,
         })
         .await;
         if let Some(synthetic) = decision.synthetic {
@@ -489,9 +516,15 @@ impl<'a> ClientCallProcessor<'a> {
         )])
     }
 
-    fn context<'b>(&'b self, owners: &'b OwnerTracker) -> PolicyContext<'b> {
+    fn context<'b>(
+        &'b self,
+        owners: &'b OwnerTracker,
+        endpoint: Option<&'b EndpointIdentity>,
+    ) -> PolicyContext<'b> {
         PolicyContext {
             owners,
+            peers: Some(self.peers),
+            endpoint,
             client_unique_name: self.client_unique_name.as_deref(),
             client_host_process_id: self.client_host_process_id,
             client_namespace_process_id: self.client_namespace_process_id,

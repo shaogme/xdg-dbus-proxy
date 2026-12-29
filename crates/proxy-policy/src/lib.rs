@@ -2,6 +2,7 @@ mod aliases;
 mod body_predicate;
 mod name_pattern;
 mod owner_state;
+mod peer_registry;
 mod routing;
 mod rules;
 
@@ -15,10 +16,11 @@ pub use {
     owner_state::{
         NameOwnerChange, OwnerTracker, OwnerTrackerError, SharedOwnerLease, SharedOwnerTracker,
     },
+    peer_registry::{PeerLease, PeerRegistry, PeerRegistryError},
     routing::{RouteError, RouteRule, RouteTarget, Router},
     rules::{
         AccessLevel, BroadcastRule, BusManagementCall, ClientBroadcastSignalRule,
-        ClientDestinationSelector, InboundRule, ManagementDecision, MessageRule, Policy,
-        PolicyContext, PolicyError, SessionPolicyState,
+        ClientDestinationSelector, EndpointIdentity, InboundRule, ManagementDecision, MessageRule,
+        PeerMessageRule, Policy, PolicyContext, PolicyError, SessionPolicyState,
     },
 };

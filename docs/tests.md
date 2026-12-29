@@ -64,7 +64,7 @@ main coverage areas are:
 | --- | --- |
 | [`dbus-wire`](../crates/dbus-wire/src/) | Authentication state transitions and configured line limits; header, signature, and body validation; frame boundaries and oversized arrays; message construction and rewrites in both byte orders; match-rule parsing, comma-boundary whitespace normalization, value whitespace preservation, escaping, matching, alias rewriting, and serialization. |
 | [`proxy-transport`](../crates/proxy-transport/src/) | Activation environment and listener-FD validation; authentication relays, peer identity, and Unix-FD negotiation; ancillary descriptor/frame association; stable peer PID descriptor ownership, close-on-exec, and cleanup; pathname socket ownership and cleanup; readiness writes; bounded opaque, filtered, and multi-backend pumps, including backpressure, half-close, and descriptor budgets. |
-| [`proxy-policy`](../crates/proxy-policy/src/) | Name and path patterns, including namespace boundaries, canonical PID-ID identity checks, host-versus-namespace requester PID use, missing-mapping denial, and unique policy selectors; route specificity, deny rules, aliases, and backend-scoped unique names; access levels and scoped message rules; bounded match subscriptions; owner snapshots, PID query bounds, and concurrent owner changes. |
+| [`proxy-policy`](../crates/proxy-policy/src/) | Name and path patterns, including namespace boundaries, canonical PID-ID identity checks, host-versus-namespace requester PID use, missing-mapping denial, and unique policy selectors; route specificity, deny rules, aliases, and backend-scoped unique names; access levels and scoped message rules; listener-scoped peer registration and lease cleanup; bounded match subscriptions; owner snapshots, PID query bounds, and concurrent owner changes. |
 | [`proxy-runtime`](../crates/proxy-runtime/src/) | Dynamic-policy packet contents, response correlation, synthetic replies, peer credentials, and malformed packets; pending-reply source/owner checks; virtual name and owner translation. |
 | [`xdg-dbus-proxy`](../crates/xdg-dbus-proxy/src/) | Positional argument parsing and NUL-delimited `--args` expansion; JSON duplicate-key, field, cross-reference, and resource-limit validation; strict `/proc/<pid>/status` `NSpid` parsing and peer-exit checks; address parsing and activation; single- and multi-backend filter processing; owner monitoring; logging migration errors, schema fields, category drop counts, writer drain/failure state, header privacy, and session totals. |
 
@@ -96,12 +96,14 @@ The real-bus cases exercise:
   peer `NSpid` field; missing mappings deny PID-ID OWN rules while exact and
   namespace OWN rules remain usable.
 - Direct `:*` / `kind: unique` policy selectors for unique-name SEE and TALK,
-  separate callback and unicast-signal rules, owner snapshot fail-closed
+  separate backend inbound and peer method/signal rules, owner snapshot fail-closed
   behavior, alias and PID identity checks, and broadcast rules that still
   require matching message fields and a client `AddMatch` subscription. Old
   `sloppy_names` configuration and `--sloppy-names` options report their
   migration paths.
 - Delivery of a signal addressed to a unique name only to its target session.
+- Same-listener peer calls routed by a `GetNameOwner` unique name, exact peer callback signal rules, denial for an unmatched member or signature, and isolation from an external backend client or a different listener.
+- Multi-backend peer calls through an alias and virtual unique name, with backend-specific endpoint identity checks.
 - Multi-backend virtual unique-name `AddMatch` delivery on the mapped backend,
   rejection of the same broadcast from another backend, and effective
   `RemoveMatch` cleanup.
@@ -139,6 +141,7 @@ The real-bus cases exercise:
   owned target name embedding the host PID. This case uses a real backend
   method call and skips when the test environment cannot create the required
   user/PID namespace.
+- Backend callback policies use `policy.inbound.backend.method_calls`; legacy top-level `backend_callbacks` is rejected with its migration path.
 - D-Bus authentication lines arriving one byte at a time, authentication
   challenge relay, idle timeout, and recovery for the next client.
 - Peer authentication using kernel credentials, rejection of unsupported

@@ -486,15 +486,28 @@ impl SharedOwnerTracker {
     }
 
     pub fn observe_change(&self, change: NameOwnerChange) -> Result<(), OwnerTrackerError> {
+        self.observe_change_status(change).map(|_| ())
+    }
+
+    /// Returns whether this change advanced a complete owner state.
+    pub fn observe_change_status(
+        &self,
+        change: NameOwnerChange,
+    ) -> Result<bool, OwnerTrackerError> {
         let mut tracker = self
             .inner
             .tracker
             .write()
             .unwrap_or_else(PoisonError::into_inner);
+        let snapshot_pending = tracker.snapshot_pending;
+        let is_current_transition = !snapshot_pending
+            && tracker.owners.get(&change.name) == change.old_owner.as_ref()
+            && change.old_owner != change.new_owner;
         match tracker.observe_change(change) {
             // Separate subscriptions can deliver an older transition after another session advanced the shared state.
-            Err(OwnerTrackerError::InconsistentChange) if !tracker.snapshot_pending => Ok(()),
-            result => result,
+            Err(OwnerTrackerError::InconsistentChange) if !tracker.snapshot_pending => Ok(false),
+            Ok(()) => Ok(is_current_transition),
+            Err(error) => Err(error),
         }
     }
 
@@ -596,6 +609,51 @@ mod tests {
         owners.abort_snapshot();
         assert!(!owners.snapshot_complete());
         assert_eq!(owners.owner_of("org.example.Service"), None);
+    }
+
+    #[test]
+    fn shared_owner_changes_report_only_current_state_transitions() {
+        let owners = SharedOwnerTracker::new(8).unwrap();
+        owners.begin_snapshot().unwrap();
+        owners.apply_snapshot([]).unwrap();
+        owners.finish_snapshot(true);
+
+        assert!(
+            !owners
+                .observe_change_status(NameOwnerChange::new(
+                    ":1.8",
+                    Some(String::from(":1.8")),
+                    None,
+                ))
+                .unwrap()
+        );
+        assert!(
+            owners
+                .observe_change_status(NameOwnerChange::new(
+                    ":1.8",
+                    None,
+                    Some(String::from(":1.8")),
+                ))
+                .unwrap()
+        );
+        assert!(
+            !owners
+                .observe_change_status(NameOwnerChange::new(
+                    ":1.8",
+                    None,
+                    Some(String::from(":1.8")),
+                ))
+                .unwrap()
+        );
+        assert!(
+            owners
+                .observe_change_status(NameOwnerChange::new(
+                    ":1.8",
+                    Some(String::from(":1.8")),
+                    None,
+                ))
+                .unwrap()
+        );
     }
 
     #[test]

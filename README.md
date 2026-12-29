@@ -183,28 +183,39 @@ granting broad `TALK` access to `org.freedesktop.DBus`, add this policy entry:
 The rule matches only a signal with no destination and the configured
 interface, member, and optional path. A client signal with a destination still
 uses the existing unicast authorization. The reverse direction uses
-`backend_broadcast_signals`, `backend_callbacks`, and
-`backend_unicast_signals`.
+`backend_broadcast_signals` for broadcasts and the inbound backend and peer
+rule groups for directed messages.
 
 Backend-initiated method calls and unicast signals may target the client's
 backend unique name or a well-known name currently owned by that client on the
 same backend. The destination ownership check and sender access check are
 independent. An explicit sender `TALK` grant allows either message type;
-otherwise a matching `backend_callbacks` or `backend_unicast_signals` rule authorizes only its
-own message type. `OWN` never grants sender access, name visibility, or
-read-only owner queries. Unknown, pending, failed, or transferred well-known
-ownership is denied.
+otherwise a matching `policy.inbound.backend.method_calls` or
+`policy.inbound.backend.unicast_signals` rule authorizes its own message type.
+`OWN` never grants sender access, name visibility, or read-only owner queries.
+Unknown, pending, failed, or transferred well-known ownership is denied.
 
-JSON `policy.backend_callbacks` rules apply to backend method calls addressed to
-the client. `policy.backend_unicast_signals` applies to backend signals with a destination.
-Each rule requires `sender`, `destination`, `interface`, and `member`; `path` is
-optional. The fields match together, and rules in one array are alternatives.
-Sender selectors use the same exact, namespace, PID-ID, and unique forms as
-`see` and `talk`. Destination selectors use exact, namespace, and PID-ID
-patterns for well-known names or `{ "kind": "unique" }` for the client's
-backend unique name. Destination well-known patterns are checked against the
-client-visible alias after the selected backend confirms that the source name
-belongs to the current client. These rules do not authorize broadcast signals.
+Clients connected through the same filtered listener can address one another by
+well-known names or by a unique name returned from `GetNameOwner`. The proxy
+routes a unique name to the backend connection that owns it. Peer messages need
+an explicit rule under `policy.inbound.peer.method_calls` or
+`policy.inbound.peer.unicast_signals`; ordinary `TALK` and backend inbound rules
+do not authorize a recognized same-listener peer message. Both endpoints must
+be active clients on the same backend. Rules require sender, destination,
+interface, and member, and can include a path and exact message signature.
+Well-known endpoint selectors match each endpoint's current client-visible
+owned names, including aliases. Owner transfer and disconnect remove the old
+identity from peer matching.
+
+Ordinary backend method calls addressed to the client use
+`policy.inbound.backend.method_calls`; directed backend signals use
+`policy.inbound.backend.unicast_signals`. Each rule requires `sender`,
+`destination`, `interface`, and `member`; `path` is optional. The fields match
+together, and rules in one array are alternatives. Sender selectors use the
+same exact, namespace, PID-ID, and unique forms as `see` and `talk`.
+Destination selectors use exact, namespace, and PID-ID patterns for well-known
+names or `{ "kind": "unique" }` for the client's backend unique name. These
+rules do not authorize broadcast signals.
 
 Name patterns can match one exact well-known name, a dotted namespace such as
 `org.example.*`, or a PID-ID name such as `org.example.Worker-*-*`, which
@@ -212,10 +223,10 @@ matches names like `org.example.Worker-4312-1`. Routing and deny rules use this
 name shape without querying an owner. PID must be a canonical positive ASCII
 decimal number that fits `u32`; ID must be a nonempty ASCII decimal string and
 may have leading zeros or exceed `u32`. Access, call, and broadcast rules, as
-well as callback and unicast-signal sender selectors, compare PID with the
+well as inbound sender selectors, compare PID with the
 resolved owner-side PID: the accepted socket's host-visible PID for the
 current client, and the backend owner tracker's PID for other owners. For
-callback and unicast-signal well-known destinations, the backend must first
+backend inbound well-known destinations, the backend must first
 confirm that
 the name belongs to the current client; the client-visible name PID is then
 compared with the client's namespace PID from trusted `NSpid` data. Missing or
@@ -236,7 +247,9 @@ every unique name. The removed `--sloppy-names` option suggests migrating to
 
 The old JSON fields `calls`, `broadcasts`, `callbacks`, and `unicast_signals`
 are rejected. Use `client_calls`, `backend_broadcast_signals`,
-`backend_callbacks`, and `backend_unicast_signals`, respectively. The old CLI
+`inbound.backend.method_calls`, and `inbound.backend.unicast_signals`, respectively.
+The old top-level `backend_callbacks` and `backend_unicast_signals` fields are
+also rejected and must move under `inbound.backend`. The old CLI
 options `--call` and `--broadcast` are rejected in favor of
 `--client-call` and `--backend-broadcast-signal`.
 

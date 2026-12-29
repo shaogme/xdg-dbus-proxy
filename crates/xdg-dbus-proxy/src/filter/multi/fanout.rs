@@ -405,6 +405,34 @@ impl<'a> FanoutCompletion<'a> {
         Self { context }
     }
 
+    pub(super) fn log_policy_decision(&self, decision: LogDecision, reason: PolicyLogReason) {
+        if let Some(processor) = self.default_processor() {
+            processor.log_policy_decision("client_to_backend", decision, reason, None);
+        }
+    }
+
+    pub(super) fn log_route_denied(&self, reason: PolicyLogReason) {
+        if let Some(processor) = self.default_processor() {
+            processor.log_route_denied(reason);
+            processor.log_policy_decision("client_to_backend", LogDecision::Deny, reason, None);
+        }
+    }
+
+    pub(super) fn log_route_selected(&self, backend: &str, reason: PolicyLogReason) {
+        if let Some(processor) = self.default_processor() {
+            processor.log_route_selected(backend, reason);
+        }
+    }
+
+    fn default_processor(&self) -> Option<&FilterProcessor> {
+        let index = self
+            .context
+            .backend_names
+            .iter()
+            .position(|backend| backend == self.context.default_backend)?;
+        self.context.processors.get(index)
+    }
+
     pub(super) fn finish_hello_if_ready(&mut self) -> Result<Vec<OutboundFrame>> {
         let context = &mut self.context;
         let default_hello_failed = context

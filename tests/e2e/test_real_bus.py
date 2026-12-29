@@ -6,6 +6,7 @@ import sys
 import time
 
 from dbus_next import Message, MessageType
+from dbus_next.service import ServiceInterface, method
 
 from raw_client import RawClient
 from support import (
@@ -1104,6 +1105,386 @@ class RealBusTests(E2ECase):
             finally:
                 sender.disconnect()
                 target.disconnect()
+
+        run_async(exercise())
+
+    def test_peer_unique_name_call_signal_and_listener_boundaries(self):
+        backend = self.start_bus("peer-backend")
+        peer_policy = {
+            "see": [
+                {"kind": "exact", "base": "org.example.Target"},
+                {"kind": "unique"},
+            ],
+            "own": [{"kind": "exact", "base": "org.example.Target"}],
+            "inbound": {
+                "peer": {
+                    "method_calls": [
+                        {
+                            "sender": {"kind": "unique"},
+                            "destination": {
+                                "kind": "exact",
+                                "base": "org.example.Target",
+                            },
+                            "path": {"kind": "exact", "value": "/org/example/Peer"},
+                            "interface": "org.example.Peer1",
+                            "member": "Launch",
+                            "signature": "s",
+                        }
+                    ],
+                    "unicast_signals": [
+                        {
+                            "sender": {
+                                "kind": "exact",
+                                "base": "org.example.Target",
+                            },
+                            "destination": {"kind": "unique"},
+                            "path": {"kind": "exact", "value": "/org/example/Peer"},
+                            "interface": "org.example.Peer1",
+                            "member": "Callback",
+                            "signature": "s",
+                        }
+                    ],
+                }
+            },
+        }
+        first_proxy, _first_process = self.start_proxy(
+            [{"name": "backend", "address": backend}],
+            self.basic_proxy(
+                "peer-first-listener",
+                self.artifact_dir / "peer-first.sock",
+                "backend",
+                mode="filter",
+                policy=peer_policy,
+            ),
+        )
+        second_proxy, _second_process = self.start_proxy(
+            [{"name": "backend", "address": backend}],
+            self.basic_proxy(
+                "peer-second-listener",
+                self.artifact_dir / "peer-second.sock",
+                "backend",
+                mode="filter",
+                policy=peer_policy,
+            ),
+        )
+
+        async def exercise():
+            class Target(ServiceInterface):
+                def __init__(self):
+                    super().__init__("org.example.Peer1")
+
+                @method()
+                def Launch(self, value: "s") -> "s":
+                    return f"launched:{value}"
+
+            target = await connect_bus(first_proxy)
+            caller = await connect_bus(first_proxy)
+            other_listener = await connect_bus(second_proxy)
+            outside = await connect_bus(backend)
+            callbacks = asyncio.Queue()
+            target_name = "org.example.Target"
+            try:
+                await target.request_name(target_name)
+                target.export("/org/example/Peer", Target())
+                caller.add_message_handler(
+                    lambda message: callbacks.put_nowait(message.body[0])
+                    if message.message_type is MessageType.SIGNAL
+                    and message.interface == "org.example.Peer1"
+                    and message.member == "Callback"
+                    else False
+                )
+                expect_method_return(
+                    await timed_call(
+                        caller,
+                        Message(
+                            destination="org.freedesktop.DBus",
+                            path="/org/freedesktop/DBus",
+                            interface="org.freedesktop.DBus",
+                            member="AddMatch",
+                            signature="s",
+                            body=[
+                                "type='signal',interface='org.example.Peer1',"
+                                f"member='Callback',destination='{caller.unique_name}'"
+                            ],
+                        ),
+                    )
+                )
+                owner_reply = await timed_call(
+                    caller,
+                    Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="GetNameOwner",
+                        signature="s",
+                        body=[target_name],
+                    ),
+                )
+                owner = expect_method_return(owner_reply, "s")[0]
+                self.assertTrue(owner.startswith(":xdp_"))
+
+                launched = await timed_call(
+                    caller,
+                    Message(
+                        destination=owner,
+                        path="/org/example/Peer",
+                        interface="org.example.Peer1",
+                        member="Launch",
+                        signature="s",
+                        body=["package"],
+                    ),
+                )
+                self.assertEqual(expect_method_return(launched, "s"), ["launched:package"])
+                wrong_member = await timed_call(
+                    caller,
+                    Message(
+                        destination=owner,
+                        path="/org/example/Peer",
+                        interface="org.example.Peer1",
+                        member="Shutdown",
+                    ),
+                )
+                self.assertEqual(wrong_member.error_name, "org.freedesktop.DBus.Error.AccessDenied")
+                wrong_signature = await timed_call(
+                    caller,
+                    Message(
+                        destination=owner,
+                        path="/org/example/Peer",
+                        interface="org.example.Peer1",
+                        member="Launch",
+                        signature="u",
+                        body=[7],
+                    ),
+                )
+                self.assertEqual(wrong_signature.error_name, "org.freedesktop.DBus.Error.AccessDenied")
+
+                target.send(
+                    Message(
+                        destination=caller.unique_name,
+                        path="/org/example/Peer",
+                        interface="org.example.Peer1",
+                        member="Callback",
+                        message_type=MessageType.SIGNAL,
+                        signature="s",
+                        body=["callback-value"],
+                    )
+                )
+                self.assertEqual(await asyncio.wait_for(callbacks.get(), 2), "callback-value")
+
+                cross_listener = await timed_call(
+                    other_listener,
+                    Message(
+                        destination=target.unique_name,
+                        path="/org/example/Peer",
+                        interface="org.example.Peer1",
+                        member="Launch",
+                        signature="s",
+                        body=["outside-listener"],
+                    ),
+                )
+                self.assertEqual(cross_listener.error_name, "org.freedesktop.DBus.Error.AccessDenied")
+                external_call = await timed_call(
+                    outside,
+                    Message(
+                        destination=target.unique_name,
+                        path="/org/example/Peer",
+                        interface="org.example.Peer1",
+                        member="Launch",
+                        signature="s",
+                        body=["outside-proxy"],
+                    ),
+                )
+                self.assertEqual(external_call.error_name, "org.freedesktop.DBus.Error.AccessDenied")
+
+                await target.release_name(target_name)
+                await outside.request_name(target_name)
+                transferred_owner = await timed_call(
+                    caller,
+                    Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="GetNameOwner",
+                        signature="s",
+                        body=[target_name],
+                    ),
+                )
+                self.assertNotEqual(expect_method_return(transferred_owner, "s")[0], owner)
+                transferred_call = await timed_call(
+                    caller,
+                    Message(
+                        destination=target_name,
+                        path="/org/example/Peer",
+                        interface="org.example.Peer1",
+                        member="Launch",
+                        signature="s",
+                        body=["after-transfer"],
+                    ),
+                )
+                self.assertEqual(transferred_call.error_name, "org.freedesktop.DBus.Error.AccessDenied")
+
+                target.disconnect()
+                deadline = time.monotonic() + 2
+                still_owned = True
+                while time.monotonic() < deadline:
+                    has_owner = await timed_call(
+                        caller,
+                        Message(
+                            destination="org.freedesktop.DBus",
+                            path="/org/freedesktop/DBus",
+                            interface="org.freedesktop.DBus",
+                            member="NameHasOwner",
+                            signature="s",
+                            body=[owner],
+                        ),
+                    )
+                    still_owned = expect_method_return(has_owner, "b")[0]
+                    if not still_owned:
+                        break
+                    await asyncio.sleep(0.05)
+                self.assertFalse(still_owned)
+                disconnected_call = await timed_call(
+                    caller,
+                    Message(
+                        destination=owner,
+                        path="/org/example/Peer",
+                        interface="org.example.Peer1",
+                        member="Launch",
+                        signature="s",
+                        body=["after-disconnect"],
+                    ),
+                )
+                self.assertEqual(disconnected_call.message_type, MessageType.ERROR)
+            finally:
+                target.disconnect()
+                caller.disconnect()
+                other_listener.disconnect()
+                outside.disconnect()
+
+        run_async(exercise())
+
+    def test_multi_backend_peer_alias_uses_mapped_virtual_unique_name(self):
+        backend_a = self.start_bus("peer-multi-a")
+        backend_b = self.start_bus("peer-multi-b")
+        visible_name = "org.public.Target"
+        source_name = "org.internal.Target"
+        decoy_name = "org.example.Decoy"
+        policy = {
+            "see": [
+                {"kind": "exact", "base": visible_name},
+                {"kind": "exact", "base": decoy_name},
+                {"kind": "unique"},
+            ],
+            "own": [
+                {"kind": "exact", "base": source_name},
+                {"kind": "exact", "base": decoy_name},
+            ],
+            "inbound": {
+                "peer": {
+                    "method_calls": [
+                        {
+                            "sender": {"kind": "unique"},
+                            "destination": {"kind": "exact", "base": visible_name},
+                            "path": {"kind": "exact", "value": "/org/example/Peer"},
+                            "interface": "org.example.Peer1",
+                            "member": "Launch",
+                            "signature": "s",
+                        }
+                    ]
+                }
+            },
+        }
+        proxy, _process = self.start_proxy(
+            [
+                {"name": "a", "address": backend_a},
+                {"name": "b", "address": backend_b},
+            ],
+            {
+                "name": "peer-multi",
+                "listener": {"kind": "path", "path": str(self.artifact_dir / "peer-multi.sock")},
+                "mode": "filter",
+                "default_backend": "a",
+                "routes": [
+                    {"name": {"kind": "exact", "base": source_name}, "backend": "b"},
+                    {"name": {"kind": "exact", "base": decoy_name}, "backend": "a"},
+                ],
+                "aliases": [
+                    {"backend": "b", "source": source_name, "visible": visible_name}
+                ],
+                "policy": policy,
+            },
+        )
+
+        async def exercise():
+            class Target(ServiceInterface):
+                def __init__(self):
+                    super().__init__("org.example.Peer1")
+
+                @method()
+                def Launch(self, value: "s") -> "s":
+                    return f"launched:{value}"
+
+            target = await connect_bus(proxy)
+            caller = await connect_bus(proxy)
+            try:
+                await target.request_name(source_name)
+                await target.request_name(decoy_name)
+                target.export("/org/example/Peer", Target())
+                owner_reply = await timed_call(
+                    caller,
+                    Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="GetNameOwner",
+                        signature="s",
+                        body=[visible_name],
+                    ),
+                )
+                owner = expect_method_return(owner_reply, "s")[0]
+                self.assertTrue(owner.startswith(":"))
+                self.assertNotEqual(owner, target.unique_name)
+
+                allowed = await timed_call(
+                    caller,
+                    Message(
+                        destination=owner,
+                        path="/org/example/Peer",
+                        interface="org.example.Peer1",
+                        member="Launch",
+                        signature="s",
+                        body=["via-alias"],
+                    ),
+                )
+                self.assertEqual(expect_method_return(allowed, "s"), ["launched:via-alias"])
+
+                decoy_reply = await timed_call(
+                    caller,
+                    Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="GetNameOwner",
+                        signature="s",
+                        body=[decoy_name],
+                    ),
+                )
+                decoy_owner = expect_method_return(decoy_reply, "s")[0]
+                denied = await timed_call(
+                    caller,
+                    Message(
+                        destination=decoy_owner,
+                        path="/org/example/Peer",
+                        interface="org.example.Peer1",
+                        member="Launch",
+                        signature="s",
+                        body=["wrong-backend"],
+                    ),
+                )
+                self.assertEqual(denied.error_name, "org.freedesktop.DBus.Error.AccessDenied")
+            finally:
+                target.disconnect()
+                caller.disconnect()
 
         run_async(exercise())
 

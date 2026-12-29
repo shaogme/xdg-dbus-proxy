@@ -199,20 +199,24 @@ class LinuxBoundaryTests(E2ECase):
                             "member": "TriggerCallback",
                         }
                     ],
-                    "backend_callbacks": [
-                        {
-                            "sender": {
-                                "kind": "exact",
-                                "base": "org.example.Service",
-                            },
-                            "destination": {
-                                "kind": "pid_id",
-                                "base": "org.example.Worker",
-                            },
-                            "interface": "org.example.Client",
-                            "member": "Quit",
+                    "inbound": {
+                        "backend": {
+                            "method_calls": [
+                                {
+                                    "sender": {
+                                        "kind": "exact",
+                                        "base": "org.example.Service",
+                                    },
+                                    "destination": {
+                                        "kind": "pid_id",
+                                        "base": "org.example.Worker",
+                                    },
+                                    "interface": "org.example.Client",
+                                    "member": "Quit",
+                                }
+                            ]
                         }
-                    ],
+                    },
                 },
             ),
         )
