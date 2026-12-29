@@ -6,7 +6,8 @@ mod session;
 mod validation;
 
 pub use message::{
-    BroadcastRule, BusManagementCall, ClientDestinationSelector, InboundRule, MessageRule,
+    BroadcastRule, BusManagementCall, ClientBroadcastSignalRule, ClientDestinationSelector,
+    InboundRule, MessageRule,
 };
 pub use policy::Policy;
 pub use session::SessionPolicyState;
@@ -41,9 +42,9 @@ mod tests {
 
     use crate::{
         AccessLevel, ActivationRule, AliasSpec, BroadcastRule, BusManagementCall,
-        ClientDestinationSelector, InboundRule, ManagementDecision, MessageRule, NamePattern,
-        NamePatternKind, OwnerTracker, PathPattern, PathPatternKind, Policy, PolicyContext,
-        PolicyError, PolicyNameSelector, Router, SessionPolicyState,
+        ClientBroadcastSignalRule, ClientDestinationSelector, InboundRule, ManagementDecision,
+        MessageRule, NamePattern, NamePatternKind, OwnerTracker, PathPattern, PathPatternKind,
+        Policy, PolicyContext, PolicyError, PolicyNameSelector, Router, SessionPolicyState,
     };
 
     const TEST_BUS_NAME: &str = "org.freedesktop.DBus";
@@ -141,7 +142,7 @@ mod tests {
         )
         .unwrap();
         let mut policy = Policy::new();
-        assert!(!policy.allows_call(TEST_BUS_NAME, call.header(), context(&owners)));
+        assert!(!policy.allows_client_call(TEST_BUS_NAME, call.header(), context(&owners)));
         assert!(!policy.allows_client_signal(signal.header(), context(&owners)));
         policy
             .add_access(
@@ -149,8 +150,100 @@ mod tests {
                 NamePattern::new(NamePatternKind::Exact, TEST_BUS_NAME).unwrap(),
             )
             .unwrap();
-        assert!(policy.allows_call(TEST_BUS_NAME, call.header(), context(&owners)));
+        assert!(policy.allows_client_call(TEST_BUS_NAME, call.header(), context(&owners)));
         assert!(policy.allows_client_signal(signal.header(), context(&owners)));
+    }
+
+    #[test]
+    fn client_broadcast_signal_rules_are_directional_and_match_header_fields() {
+        let owners = OwnerTracker::new(8).unwrap();
+        let mut policy = Policy::new();
+        policy.add_client_broadcast_signal_rule(
+            ClientBroadcastSignalRule::new(
+                Some(PathPattern::new(PathPatternKind::Exact, "/com/canonical/dbusmenu").unwrap()),
+                "com.canonical.dbusmenu",
+                "LayoutUpdated",
+            )
+            .unwrap(),
+        );
+        let matching = Frame::parse(
+            MessageBuilder::new(MessageKind::Signal, 3, ByteOrder::Little)
+                .path("/com/canonical/dbusmenu")
+                .interface("com.canonical.dbusmenu")
+                .member("LayoutUpdated")
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        let wrong_interface = Frame::parse(
+            MessageBuilder::new(MessageKind::Signal, 4, ByteOrder::Little)
+                .path("/com/canonical/dbusmenu")
+                .interface("com.example.dbusmenu")
+                .member("LayoutUpdated")
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        let wrong_member = Frame::parse(
+            MessageBuilder::new(MessageKind::Signal, 5, ByteOrder::Little)
+                .path("/com/canonical/dbusmenu")
+                .interface("com.canonical.dbusmenu")
+                .member("Other")
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        let wrong_path = Frame::parse(
+            MessageBuilder::new(MessageKind::Signal, 6, ByteOrder::Little)
+                .path("/com/canonical/other")
+                .interface("com.canonical.dbusmenu")
+                .member("LayoutUpdated")
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        let unicast = Frame::parse(
+            MessageBuilder::new(MessageKind::Signal, 7, ByteOrder::Little)
+                .path("/com/canonical/dbusmenu")
+                .interface("com.canonical.dbusmenu")
+                .member("LayoutUpdated")
+                .destination("org.example.Service")
+                .build()
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+
+        assert!(policy.allows_client_signal(matching.header(), context(&owners)));
+        assert!(!policy.allows_client_signal(wrong_interface.header(), context(&owners)));
+        assert!(!policy.allows_client_signal(wrong_member.header(), context(&owners)));
+        assert!(!policy.allows_client_signal(wrong_path.header(), context(&owners)));
+        assert!(!policy.allows_client_signal(unicast.header(), context(&owners)));
+
+        let mut backend_broadcast_only = Policy::new();
+        backend_broadcast_only.add_backend_broadcast_signal_rule(BroadcastRule::new(
+            MessageRule::new(
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+                Some(PathPattern::new(PathPatternKind::Exact, "/com/canonical/dbusmenu").unwrap()),
+                Some(String::from("com.canonical.dbusmenu")),
+                Some(String::from("LayoutUpdated")),
+            )
+            .unwrap(),
+        ));
+        assert!(!backend_broadcast_only.allows_client_signal(matching.header(), context(&owners)));
+
+        let mut broad_talk = Policy::new();
+        broad_talk
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, TEST_BUS_NAME).unwrap(),
+            )
+            .unwrap();
+        assert!(broad_talk.allows_client_signal(matching.header(), context(&owners)));
     }
 
     #[test]
@@ -190,7 +283,7 @@ mod tests {
         let broadcast_name =
             NamePattern::new(NamePatternKind::Exact, "org.example.Broadcast").unwrap();
         let mut policy = Policy::new();
-        policy.add_call_rule(
+        policy.add_client_call_rule(
             MessageRule::new(
                 call_name,
                 None,
@@ -199,7 +292,7 @@ mod tests {
             )
             .unwrap(),
         );
-        policy.add_broadcast_rule(BroadcastRule::new(
+        policy.add_backend_broadcast_signal_rule(BroadcastRule::new(
             MessageRule::new(
                 broadcast_name,
                 None,
@@ -243,7 +336,7 @@ mod tests {
             1024,
         )
         .unwrap();
-        assert!(!policy.allows_call(
+        assert!(!policy.allows_client_call(
             "org.example.Call",
             unrelated_call.header(),
             context(&owners)
@@ -259,7 +352,11 @@ mod tests {
             1024,
         )
         .unwrap();
-        assert!(policy.allows_call("org.example.Call", matching_call.header(), context(&owners)));
+        assert!(policy.allows_client_call(
+            "org.example.Call",
+            matching_call.header(),
+            context(&owners)
+        ));
 
         let unrelated_signal = Frame::parse(
             MessageBuilder::new(MessageKind::Signal, 2, ByteOrder::Little)
@@ -274,7 +371,7 @@ mod tests {
         .unwrap();
         let mut session = SessionPolicyState::default();
         assert!(session.register_subscription(MatchRule::parse("").unwrap()));
-        assert!(!policy.allows_broadcast_signal(
+        assert!(!policy.allows_backend_broadcast_signal(
             MatchMessage {
                 header: unrelated_signal.header(),
                 arguments: &[],
@@ -293,7 +390,7 @@ mod tests {
             1024,
         )
         .unwrap();
-        assert!(policy.allows_broadcast_signal(
+        assert!(policy.allows_backend_broadcast_signal(
             MatchMessage {
                 header: matching_signal.header(),
                 arguments: &[],
@@ -493,13 +590,13 @@ mod tests {
             member: String::from("Changed"),
         });
         let mut policy = Policy::new();
-        policy.add_callback_rule(callback_rule);
+        policy.add_backend_callback_rule(callback_rule);
         assert!(policy.allows_backend_inbound(callback.header(), context));
         assert!(!policy.allows_backend_inbound(host_pid_callback.header(), context));
         assert!(!policy.allows_backend_inbound(other_owner_callback.header(), context));
         assert!(!policy.allows_backend_inbound(signal.header(), context));
 
-        policy.add_unicast_signal_rule(signal_rule);
+        policy.add_backend_unicast_signal_rule(signal_rule);
         assert!(policy.allows_backend_inbound(signal.header(), context));
         let mismatches = [
             inbound_frame(InboundFrameSpec {
@@ -653,9 +750,9 @@ mod tests {
         )
         .unwrap();
         let mut callback_policy = Policy::new();
-        callback_policy.add_callback_rule(callback_rule);
+        callback_policy.add_backend_callback_rule(callback_rule);
         let mut signal_policy = Policy::new();
-        signal_policy.add_unicast_signal_rule(signal_rule);
+        signal_policy.add_backend_unicast_signal_rule(signal_rule);
 
         assert!(callback_policy.allows_backend_inbound(callback.header(), context));
         assert!(!callback_policy.allows_backend_inbound(host_pid_callback.header(), context));
@@ -715,18 +812,18 @@ mod tests {
         )
         .unwrap();
         let mut exact_policy = Policy::new();
-        exact_policy.add_callback_rule(exact_rule);
+        exact_policy.add_backend_callback_rule(exact_rule);
         assert!(
             exact_policy.allows_backend_inbound(host_pid_callback.header(), unavailable_context)
         );
         let mut namespace_policy = Policy::new();
-        namespace_policy.add_callback_rule(namespace_rule);
+        namespace_policy.add_backend_callback_rule(namespace_rule);
         assert!(
             namespace_policy
                 .allows_backend_inbound(namespace_callback.header(), unavailable_context)
         );
         let mut unique_policy = Policy::new();
-        unique_policy.add_callback_rule(unique_rule);
+        unique_policy.add_backend_callback_rule(unique_rule);
         assert!(unique_policy.allows_backend_inbound(unique_frame.header(), unavailable_context));
     }
 
@@ -769,7 +866,7 @@ mod tests {
             member: String::from("Notify"),
         });
         let mut policy = Policy::new();
-        policy.add_callback_rule(rule.clone());
+        policy.add_backend_callback_rule(rule.clone());
         assert!(policy.allows_backend_inbound(callback.header(), context));
 
         owners.begin_snapshot().unwrap();
@@ -793,7 +890,7 @@ mod tests {
         )
         .unwrap();
         let mut direct_policy = Policy::new();
-        direct_policy.add_callback_rule(direct_rule);
+        direct_policy.add_backend_callback_rule(direct_rule);
         assert!(direct_policy.allows_backend_inbound(direct.header(), pending_context));
 
         owners
@@ -824,7 +921,7 @@ mod tests {
         let owners = OwnerTracker::new(8).unwrap();
         let context = context(&owners);
         let mut policy = Policy::new();
-        policy.add_broadcast_rule(BroadcastRule::new(
+        policy.add_backend_broadcast_signal_rule(BroadcastRule::new(
             MessageRule::new(
                 PolicyNameSelector::Unique,
                 Some(PathPattern::new(PathPatternKind::Exact, "/org/example/Events").unwrap()),
@@ -861,15 +958,27 @@ mod tests {
         };
         let mut session = SessionPolicyState::default();
 
-        assert!(!policy.allows_broadcast_signal(message(matching.header()), &session, context));
+        assert!(!policy.allows_backend_broadcast_signal(
+            message(matching.header()),
+            &session,
+            context
+        ));
         assert!(
             session.register_subscription(
                 MatchRule::parse("type='signal',interface='org.example.Events',member='Changed'")
                     .unwrap()
             )
         );
-        assert!(policy.allows_broadcast_signal(message(matching.header()), &session, context));
-        assert!(!policy.allows_broadcast_signal(message(wrong_member.header()), &session, context));
+        assert!(policy.allows_backend_broadcast_signal(
+            message(matching.header()),
+            &session,
+            context
+        ));
+        assert!(!policy.allows_backend_broadcast_signal(
+            message(wrong_member.header()),
+            &session,
+            context
+        ));
     }
 
     #[test]
@@ -917,7 +1026,7 @@ mod tests {
         let incomplete_owners = [&pending_owners, &failed_owners];
 
         let mut owned_name_broadcast = Policy::new();
-        owned_name_broadcast.add_broadcast_rule(BroadcastRule::new(
+        owned_name_broadcast.add_backend_broadcast_signal_rule(BroadcastRule::new(
             MessageRule::new(
                 NamePattern::new(NamePatternKind::Exact, service).unwrap(),
                 None,
@@ -926,13 +1035,13 @@ mod tests {
             )
             .unwrap(),
         ));
-        assert!(owned_name_broadcast.allows_broadcast_signal(
+        assert!(owned_name_broadcast.allows_backend_broadcast_signal(
             message,
             &any_signal_subscription,
             context(&owners),
         ));
         for incomplete in incomplete_owners {
-            assert!(!owned_name_broadcast.allows_broadcast_signal(
+            assert!(!owned_name_broadcast.allows_backend_broadcast_signal(
                 message,
                 &any_signal_subscription,
                 context(incomplete),
@@ -946,13 +1055,13 @@ mod tests {
                 NamePattern::new(NamePatternKind::Exact, service).unwrap(),
             )
             .unwrap();
-        assert!(owned_name_talk.allows_broadcast_signal(
+        assert!(owned_name_talk.allows_backend_broadcast_signal(
             message,
             &any_signal_subscription,
             context(&owners),
         ));
         for incomplete in incomplete_owners {
-            assert!(!owned_name_talk.allows_broadcast_signal(
+            assert!(!owned_name_talk.allows_backend_broadcast_signal(
                 message,
                 &any_signal_subscription,
                 context(incomplete),
@@ -963,13 +1072,13 @@ mod tests {
         assert!(owned_name_subscription.register_subscription(
             MatchRule::parse("type='signal',sender='org.example.Service'").unwrap()
         ));
-        assert!(owned_name_broadcast.allows_broadcast_signal(
+        assert!(owned_name_broadcast.allows_backend_broadcast_signal(
             message,
             &owned_name_subscription,
             context(&owners),
         ));
         for incomplete in incomplete_owners {
-            assert!(!owned_name_broadcast.allows_broadcast_signal(
+            assert!(!owned_name_broadcast.allows_backend_broadcast_signal(
                 message,
                 &owned_name_subscription,
                 context(incomplete),
@@ -981,16 +1090,16 @@ mod tests {
             .add_access(AccessLevel::Talk, PolicyNameSelector::Unique)
             .unwrap();
         let mut unique_sender_broadcast = Policy::new();
-        unique_sender_broadcast.add_broadcast_rule(BroadcastRule::new(
+        unique_sender_broadcast.add_backend_broadcast_signal_rule(BroadcastRule::new(
             MessageRule::new(PolicyNameSelector::Unique, None, None, None).unwrap(),
         ));
         for incomplete in incomplete_owners {
-            assert!(unique_sender_access.allows_broadcast_signal(
+            assert!(unique_sender_access.allows_backend_broadcast_signal(
                 message,
                 &any_signal_subscription,
                 context(incomplete),
             ));
-            assert!(unique_sender_broadcast.allows_broadcast_signal(
+            assert!(unique_sender_broadcast.allows_backend_broadcast_signal(
                 message,
                 &any_signal_subscription,
                 context(incomplete),
@@ -1223,8 +1332,8 @@ mod tests {
             1024,
         )
         .unwrap();
-        assert!(!policy.allows_call(name, ordinary.header(), context));
-        policy.add_call_rule(
+        assert!(!policy.allows_client_call(name, ordinary.header(), context));
+        policy.add_client_call_rule(
             MessageRule::new(
                 NamePattern::new(NamePatternKind::Exact, name).unwrap(),
                 None,
@@ -1233,7 +1342,7 @@ mod tests {
             )
             .unwrap(),
         );
-        assert!(policy.allows_call(name, ordinary.header(), context));
+        assert!(policy.allows_client_call(name, ordinary.header(), context));
         let unrelated_method = Frame::parse(
             MessageBuilder::new(MessageKind::MethodCall, 97, ByteOrder::Little)
                 .path("/org/freedesktop/portal/desktop")
@@ -1245,7 +1354,7 @@ mod tests {
             1024,
         )
         .unwrap();
-        assert!(!policy.allows_call(name, unrelated_method.header(), context));
+        assert!(!policy.allows_client_call(name, unrelated_method.header(), context));
 
         let ownership = request(98, "RequestName", "su", name);
         assert_eq!(
@@ -1327,8 +1436,9 @@ mod tests {
         let owners = OwnerTracker::new(8).unwrap();
         let context = context(&owners);
         let mut policy = Policy::new();
-        policy
-            .add_call_rule(MessageRule::new(PolicyNameSelector::Unique, None, None, None).unwrap());
+        policy.add_client_call_rule(
+            MessageRule::new(PolicyNameSelector::Unique, None, None, None).unwrap(),
+        );
         let outgoing = Frame::parse(
             MessageBuilder::new(MessageKind::MethodCall, 9, ByteOrder::Little)
                 .path("/org/example/Service")
@@ -1352,7 +1462,7 @@ mod tests {
             1024,
         )
         .unwrap();
-        assert!(policy.allows_call(":1.42", outgoing.header(), context));
+        assert!(policy.allows_client_call(":1.42", outgoing.header(), context));
         assert!(!policy.allows_backend_inbound(incoming.header(), context_for_client(&owners)));
     }
 

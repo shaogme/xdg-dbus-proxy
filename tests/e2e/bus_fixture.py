@@ -27,6 +27,10 @@ class Fixture(ServiceInterface):
         return self.label
 
     @method()
+    def EventGroup(self, value: "s") -> "s":
+        return value
+
+    @method()
     def Echo(self, value: "s") -> "s":
         return value
 

@@ -163,7 +163,7 @@ fn call_body_and_unique_owner_inheritance_use_the_same_pid_check() {
     .with_arguments(vec![predicate], None)
     .unwrap();
     let mut policy = Policy::new();
-    policy.add_call_rule(rule);
+    policy.add_client_call_rule(rule);
     let call = Frame::parse(
         MessageBuilder::new(MessageKind::MethodCall, 1, ByteOrder::Little)
             .destination(service)
@@ -178,13 +178,13 @@ fn call_body_and_unique_owner_inheritance_use_the_same_pid_check() {
     )
     .unwrap();
 
-    assert!(policy.allows_call_with_body(
+    assert!(policy.allows_client_call_with_body(
         service,
         call.header(),
         &call.bytes()[call.header().header_len()..],
         context(&owners),
     ));
-    assert!(!policy.allows_call_with_body(
+    assert!(!policy.allows_client_call_with_body(
         service,
         call.header(),
         &call.bytes()[call.header().header_len()..],
@@ -203,7 +203,7 @@ fn broadcast_rules_check_the_sender_owner_process_id() {
     let owners = owners_with_process_id(service, ":1.9", 42);
     let wrong_owner = owners_with_process_id(service, ":1.9", 41);
     let mut policy = Policy::new();
-    policy.add_broadcast_rule(BroadcastRule::new(
+    policy.add_backend_broadcast_signal_rule(BroadcastRule::new(
         MessageRule::new(
             NamePattern::new(NamePatternKind::PidId, "org.example.Worker").unwrap(),
             None,
@@ -230,8 +230,8 @@ fn broadcast_rules_check_the_sender_owner_process_id() {
         arguments: &[],
     };
 
-    assert!(policy.allows_broadcast_signal(message, &session, context(&owners)));
-    assert!(!policy.allows_broadcast_signal(message, &session, context(&wrong_owner)));
+    assert!(policy.allows_backend_broadcast_signal(message, &session, context(&owners)));
+    assert!(!policy.allows_backend_broadcast_signal(message, &session, context(&wrong_owner)));
 }
 
 #[test]

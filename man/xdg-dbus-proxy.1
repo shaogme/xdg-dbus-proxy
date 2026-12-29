@@ -77,13 +77,19 @@ ListActivatableNames. Repeatable; this does not grant start or call access.
 .BI --own= NAME
 Grant OWN access to a name pattern. Repeatable; entries accumulate.
 .TP
-.BI --call= NAME=RULE
-Add a method-call rule. NAME may be a well-known pattern or :*. Repeatable;
-rules form a union.
+.BI --client-call= NAME=RULE
+Add a client-to-backend method-call rule. NAME may be a well-known pattern or
+:*. Repeatable; rules form a union.
 .TP
-.BI --broadcast= NAME=RULE
-Add a broadcast-signal rule. NAME may be a well-known pattern or :*. Repeatable;
-rules form a union and still require a matching client AddMatch subscription.
+.BI --client-broadcast-signal= INTERFACE.MEMBER[@PATH]
+Add a client-to-backend destination-less signal rule. Interface and member are
+required; path is optional and may use a trailing /* namespace. No client
+AddMatch subscription is required.
+.TP
+.BI --backend-broadcast-signal= NAME=RULE
+Add a backend-to-client broadcast-signal rule. NAME may be a well-known
+pattern or :*. Repeatable; rules form a union and still require a matching
+client AddMatch subscription.
 .TP
 .BI --auth-identity= proxy|peer
 Select backend authentication identity. The default is proxy. Peer mode uses
@@ -92,13 +98,13 @@ kernel-reported client credentials and fails closed if they cannot be relayed.
 .B --remove-stale-socket
 Allow verified stale pathname socket removal for the preceding listener.
 .SH POLICY
-Access levels accumulate and combine as OWN > TALK > SEE. A detailed call or
-broadcast rule permits a message only when every field present in that rule
+Access levels accumulate and combine as OWN > TALK > SEE. A detailed
+client-call or backend-broadcast rule permits a message only when every field present in that rule
 matches. Rules are independent, so repeating an option adds another candidate.
 The pid_id pattern matches BASE-PID-ID. PID is a positive canonical ASCII
 decimal number that fits u32; ID is one or more ASCII decimal digits and may
-have leading zeros. Access, call, and broadcast rules, plus callback and
-unicast-signal sender selectors, compare PID with the resolved owner-side PID:
+have leading zeros. Access, client-call, and backend-broadcast rules, plus
+backend callback and unicast-signal sender selectors, compare PID with the resolved owner-side PID:
 the accepted socket's host-visible PID for the current client, and the backend
 owner tracker's PID for other owners. For callback and unicast-signal
 well-known destinations, the selected backend must confirm that the name belongs to the
@@ -116,7 +122,7 @@ access to all matching unique names.
 .PP
 Activation has independent start and list rules, each defaulting to empty.
 Explicit StartServiceByName always requires start permission. A method call to
-an owned service requires only ordinary TALK or call-rule permission; a call
+an owned service requires only ordinary TALK or client-call permission; a call
 to an unowned well-known name requires both start and ordinary call permission.
 Unique destinations skip activation checks. An incomplete owner snapshot denies
 calls to well-known names. ListActivatableNames is filtered only by list rules;
@@ -134,10 +140,14 @@ delivery. Unknown ownership or ownership by another client is denied. A sender
 with OWN meets the sender threshold because OWN is above TALK in the access
 ordering.
 .PP
-Filter routes can use distinct physical backend addresses. The proxy merges
-visible bus names and maps unique names within each backend. AddMatch and
-RemoveMatch are mirrored to every backend; destination-less client signals are
-fanned out. Ordinary calls without a destination use default_backend.
+Client-originated broadcast signals require `client_broadcast_signals` or
+direct TALK access to org.freedesktop.DBus. They are checked separately on
+each backend and do not require the client to register a match subscription.
+Backend-originated broadcasts use `backend_broadcast_signals` and still
+require a matching client subscription. Filter routes can use distinct
+physical backend addresses. AddMatch and RemoveMatch are mirrored to every
+backend; destination-less client signals are fanned out. Ordinary calls
+without a destination use default_backend.
 .SH CONFIGURATION
 The JSON schema is docs/schemas/proxy-config-v1.schema.json in the source
 distribution. Configuration uses UTF-8 JSON, version 1, and rejects unknown
@@ -148,10 +158,7 @@ stderr. JSONL records include schema_version 1, timestamp, level, category,
 event, process ID, and proxy. Message events require trace; selected D-Bus
 header metadata is emitted only by explicit allowlist. Message bodies,
 authentication data, FD contents, backend addresses, peer credentials, and raw
-operating system error text are not logged. The root configuration version
-remains 1, but this logging configuration is incompatible with the former
-version 1 shape: rename log.events to log.categories and replace --log with
-explicit level, format, and category options.
+operating system error text are not logged.
 .SH EXIT STATUS
 Returns 0 after orderly stop or successful help/version output. Invalid input,
 startup failure, readiness write failure, and runtime listener failure return

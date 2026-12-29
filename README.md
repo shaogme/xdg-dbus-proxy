@@ -110,12 +110,19 @@ xdg-dbus-proxy \
   "$XDG_RUNTIME_DIR/limited-bus.sock" \
   --filter \
   --see=org.example.Status \
-  --call=org.example.Control=org.example.Control1.Reload@/org/example/Control \
-  --broadcast=org.example.Events=org.example.Events1.Changed@/org/example/Events
+  --client-call=org.example.Control=org.example.Control1.Reload@/org/example/Control \
+  --backend-broadcast-signal=org.example.Events=org.example.Events1.Changed@/org/example/Events
 ```
 
 The options following a pair apply to that pair. Use the resulting socket as a
 client's bus address in the same way as in the opaque example.
+
+The rule names include message direction. `--client-call` and
+`--client-broadcast-signal` authorize messages sent by the application through
+the proxy to its backend. `--backend-broadcast-signal` authorizes a backend
+broadcast delivered to the client and still requires a matching client
+`AddMatch` subscription. A client-originated broadcast signal does not require
+the client to subscribe to itself.
 
 SEE and TALK grants accumulate independently. OWN is a separate permission for
 name ownership operations:
@@ -128,7 +135,8 @@ name ownership operations:
 
 Service activation has independent `start` and `list` permissions. `start`
 controls `StartServiceByName` and method calls that would start an unowned
-well-known name. Those calls also need ordinary `TALK` or `calls` permission.
+well-known name. Those calls also need ordinary `TALK` or `client_calls`
+permission.
 Calls to an owned service need only ordinary call permission. `list` controls
 which names appear in `ListActivatableNames`; it does not grant start or call
 permission, and `SEE` does not affect that list. Both permissions default to
@@ -156,20 +164,39 @@ the base by a dot, such as `org.example.Firefox.profile_1`. The optional
 backend. An explicit `null` is rejected. Rules match the client-visible name
 before alias rewriting.
 
-Add a narrow `calls` rule only when the client needs a specific Portal method.
+Add a narrow `client_calls` rule only when the client needs a specific Portal method.
 For aliases, list the client-visible name.
+
+To allow a client to send the dbusmenu `LayoutUpdated` broadcast without
+granting broad `TALK` access to `org.freedesktop.DBus`, add this policy entry:
+
+```json
+"client_broadcast_signals": [
+  {
+    "path": { "kind": "exact", "value": "/com/canonical/dbusmenu" },
+    "interface": "com.canonical.dbusmenu",
+    "member": "LayoutUpdated"
+  }
+]
+```
+
+The rule matches only a signal with no destination and the configured
+interface, member, and optional path. A client signal with a destination still
+uses the existing unicast authorization. The reverse direction uses
+`backend_broadcast_signals`, `backend_callbacks`, and
+`backend_unicast_signals`.
 
 Backend-initiated method calls and unicast signals may target the client's
 backend unique name or a well-known name currently owned by that client on the
 same backend. The destination ownership check and sender access check are
 independent. An explicit sender `TALK` grant allows either message type;
-otherwise a matching `callbacks` or `unicast_signals` rule authorizes only its
+otherwise a matching `backend_callbacks` or `backend_unicast_signals` rule authorizes only its
 own message type. `OWN` never grants sender access, name visibility, or
 read-only owner queries. Unknown, pending, failed, or transferred well-known
 ownership is denied.
 
-JSON `policy.callbacks` rules apply to backend method calls addressed to the
-client. `policy.unicast_signals` applies to backend signals with a destination.
+JSON `policy.backend_callbacks` rules apply to backend method calls addressed to
+the client. `policy.backend_unicast_signals` applies to backend signals with a destination.
 Each rule requires `sender`, `destination`, `interface`, and `member`; `path` is
 optional. The fields match together, and rules in one array are alternatives.
 Sender selectors use the same exact, namespace, PID-ID, and unique forms as
@@ -197,15 +224,21 @@ affect identity checks.
 
 To migrate an old name pattern, change the CLI form `BASE-*` to `BASE-*-*` and
 the JSON kind `pid_suffix` to `pid_id`. The configuration version remains 1.
-`--call` and `--broadcast` add narrower rules. All fields present in one rule
-must match; repeated rules are alternatives. Broadcast rules also require the
-client to subscribe with a matching D-Bus `AddMatch` rule. The policy selector
+`--client-call` and `--backend-broadcast-signal` add narrower rules. All fields
+present in one rule must match; repeated rules are alternatives. Backend
+broadcast rules require a matching client D-Bus `AddMatch` rule. The policy selector
 `:*` matches valid unique names: `--see=:*` makes them visible, while
 `--talk=:*` grants broad TALK access to all of them. The latter should be used
 only when the configuration intends to allow ordinary calls and signals from
 every unique name. The removed `--sloppy-names` option suggests migrating to
 `--see=:*`; JSON configurations migrate `sloppy_names: true` to a
 `{ "kind": "unique" }` entry in `policy.see`. Configuration version remains 1.
+
+The old JSON fields `calls`, `broadcasts`, `callbacks`, and `unicast_signals`
+are rejected. Use `client_calls`, `backend_broadcast_signals`,
+`backend_callbacks`, and `backend_unicast_signals`, respectively. The old CLI
+options `--call` and `--broadcast` are rejected in favor of
+`--client-call` and `--backend-broadcast-signal`.
 
 ## JSON configuration
 
@@ -237,7 +270,7 @@ call:
         "see": [
           { "kind": "exact", "base": "org.example.Status" }
         ],
-        "calls": [
+        "client_calls": [
           {
             "name": { "kind": "exact", "base": "org.example.Control" },
             "path": { "kind": "exact", "value": "/org/example/Control" },

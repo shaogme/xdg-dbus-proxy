@@ -199,8 +199,8 @@ well-known name can contribute the corresponding `SEE` or `TALK` level to its
 current unique owner. Policy selectors can also match any valid unique name
 directly.
 
-For access, call, and broadcast policy, and for callback and unicast-signal
-sender selectors, a `pid_id` pattern compares the name PID with the resolved
+For access, `client_calls`, `backend_broadcast_signals`, and backend callback
+and unicast-signal sender selectors, a `pid_id` pattern compares the name PID with the resolved
 owner-side PID. The current client's names use the accepted socket's
 host-visible PID; other owners use the PID recorded by the backend owner
 tracker. The item's ID does not affect identity matching.
@@ -225,19 +225,24 @@ backend-reported owner PIDs for policy checks that use owner-side identity.
 Migrate CLI patterns from `BASE-*` to `BASE-*-*` and JSON pattern kinds from
 `pid_suffix` to `pid_id`. The JSON configuration version remains 1.
 
-Method-call rules and broadcast rules also make their matched names visible at
-`TALK` level for name listing, while remaining narrow permissions. Their name
-selector may be a well-known pattern or the unique-name selector:
+Client method-call rules and backend broadcast rules also make their matched
+names visible at `TALK` level for name listing, while remaining narrow
+permissions. Their name selector may be a well-known pattern or the unique-name
+selector:
 
-- A method-call rule matches the name, and any configured path, interface, and
+- `client_calls` match the destination name, and any configured path, interface, and
   member. Optional body predicates compare selected basic-typed arguments by
   index and signature using exact equality or an integer range. A unique-name
   selector applies only to this client method-call rule path and does not
   authorize backend-initiated calls. All predicates in one rule must match.
   Multiple rules are alternatives.
-- A broadcast rule matches the sender name and optional path, interface, and
-  member, including when the sender has a unique name. The signal must also
-  match a client's registered D-Bus match rule.
+- `client_broadcast_signals` match a client-originated destination-less signal
+  by required interface and member and optional path. They do not depend on
+  the current client registering a D-Bus match rule; the backend bus applies
+  its own recipient subscriptions after forwarding.
+- `backend_broadcast_signals` match the backend sender name and optional path,
+  interface, and member, including when the sender has a unique name. A signal
+  must also match a client's registered D-Bus match rule.
 - A callback rule matches a backend method call sent to this client. A
   unicast-signal rule matches a backend signal with a destination. Each rule
   requires sender and destination selectors, interface, and member; path is
@@ -262,7 +267,7 @@ base and dot-delimited descendants, optionally limited to a backend. They
 match the client-visible name before alias rewriting. Explicit
 `StartServiceByName` always requires a start rule, including for an already
 owned service. A method call to an owned service uses the ordinary `TALK` or
-`calls` policy. A method call to an unowned well-known name requires both a
+`client_calls` policy. A method call to an unowned well-known name requires both a
 start rule and ordinary method-call permission; an incomplete owner snapshot
 fails closed. Unique destinations skip activation checks. `activation.list`
 independently filters `ListActivatableNames` after alias translation. `SEE`
@@ -279,20 +284,22 @@ Hidden name queries may receive synthetic
 of exposing a backend name. The processor also constructs synthetic
 access-denied, invalid argument, and limit replies where appropriate.
 
-The policy is applied in both directions. Client calls and unicast signals are
-routed and authorized before backend forwarding. Backend method calls and
-unicast signals may target the client's backend unique name or a well-known
+The policy is applied in both directions. Client method calls and unicast
+signals are routed and authorized before backend forwarding. Client-originated
+broadcast signals are checked against `client_broadcast_signals` before each
+backend receives its copy. Backend method calls and unicast signals may target the client's backend unique name or a well-known
 name that the current backend's owner tracker maps to that client. The target
 check is separate from the sender check. Explicit `TALK` permits either type;
-otherwise the matching callback or unicast-signal rule must authorize it.
+otherwise the matching `backend_callbacks` or `backend_unicast_signals` rule
+must authorize it.
 Well-known owner checks and sender-name enumeration require a complete owner
 snapshot and fail closed while the snapshot is pending or has failed. Unique
 name comparisons do not require the owner table. Ownership transfers take
 effect immediately, and each backend uses its own owner tracker. Alias and
 PID checks use the source identity from that backend before the allowed
 message's sender is rewritten for the client.
-Broadcast backend signals must satisfy a client subscription and broad talk
-access or a configured broadcast rule. Replies are associated with pending
+Backend-originated broadcast signals must satisfy a client subscription and
+broad talk access or a configured `backend_broadcast_signals` rule. Replies are associated with pending
 requests and checked for backend, sender, destination, serial, and deadline
 consistency before delivery.
 
@@ -312,7 +319,7 @@ names. Management queries such as `ListNames`, `GetNameOwner`, and
 backend's local view.
 
 `AddMatch` and `RemoveMatch` are sent to all backends so each backend can
-deliver matching broadcasts. Match rules are rewritten for backend aliases
+deliver matching backend broadcasts. Match rules are rewritten for backend aliases
 and unique-name mappings. The operation is coordinated across backends; if a
 partial fanout fails, successful changes are compensated where possible. A
 client virtual unique name is included as a subscription-match candidate for

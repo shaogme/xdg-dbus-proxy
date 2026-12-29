@@ -117,7 +117,7 @@ class RealBusTests(E2ECase):
                         "start": [{"kind": "exact", "base": visible_name}],
                         "list": [{"kind": "exact", "base": visible_name}],
                     },
-                    "calls": [
+                    "client_calls": [
                         {
                             "name": {"kind": "exact", "base": visible_name},
                             "path": {"kind": "exact", "value": "/org/example/Activation"},
@@ -275,6 +275,161 @@ class RealBusTests(E2ECase):
                 bus.disconnect()
 
         run_async(exercise())
+
+    def test_client_broadcast_signal_policy_and_multi_backend_fanout(self):
+        backend_a = self.start_bus("client-signal-a")
+        backend_b = self.start_bus("client-signal-b")
+        self.start_service(backend_a, label="client-signal-backend")
+        exact_rule = {
+            "path": {"kind": "exact", "value": "/com/canonical/dbusmenu"},
+            "interface": "com.canonical.dbusmenu",
+            "member": "LayoutUpdated",
+        }
+        allowed_policy = {
+            "client_calls": [
+                {
+                    "name": {"kind": "exact", "base": BACKEND},
+                    "path": {"kind": "exact", "value": SERVICE_PATH},
+                    "interface": SERVICE_INTERFACE,
+                    "member": "EventGroup",
+                }
+            ],
+            "client_broadcast_signals": [exact_rule],
+        }
+        allowed_proxy, _allowed_process = self.start_proxy(
+            [{"name": "a", "address": backend_a}],
+            self.basic_proxy(
+                "client-signal-allowed",
+                self.artifact_dir / "client-signal-allowed.sock",
+                "a",
+                mode="filter",
+                policy=allowed_policy,
+            ),
+        )
+        no_rule_proxy, _no_rule_process = self.start_proxy(
+            [{"name": "a", "address": backend_a}],
+            self.basic_proxy(
+                "client-signal-no-rule",
+                self.artifact_dir / "client-signal-no-rule.sock",
+                "a",
+                mode="filter",
+                policy={},
+            ),
+        )
+        wrong_rule_proxy, _wrong_rule_process = self.start_proxy(
+            [{"name": "a", "address": backend_a}],
+            self.basic_proxy(
+                "client-signal-wrong-rule",
+                self.artifact_dir / "client-signal-wrong-rule.sock",
+                "a",
+                mode="filter",
+                policy={
+                    "client_broadcast_signals": [
+                        {**exact_rule, "interface": "com.example.dbusmenu"}
+                    ]
+                },
+            ),
+        )
+        multi_proxy, multi_process = self.start_proxy(
+            [
+                {"name": "a", "address": backend_a},
+                {"name": "b", "address": backend_b},
+            ],
+            self.basic_proxy(
+                "client-signal-multi",
+                self.artifact_dir / "client-signal-multi.sock",
+                "a",
+                mode="filter",
+                policy=allowed_policy,
+            ),
+        )
+
+        async def exercise():
+            received_a = asyncio.Queue()
+            received_b = asyncio.Queue()
+            observer_a = await connect_bus(backend_a)
+            observer_b = await connect_bus(backend_b)
+
+            def receive_into(queue):
+                def receive(message):
+                    if (
+                        message.message_type is MessageType.SIGNAL
+                        and message.interface == "com.canonical.dbusmenu"
+                        and message.member == "LayoutUpdated"
+                    ):
+                        queue.put_nowait(message.body[0])
+                    return False
+
+                return receive
+
+            observer_a.add_message_handler(receive_into(received_a))
+            observer_b.add_message_handler(receive_into(received_b))
+            match = "type='signal',interface='com.canonical.dbusmenu',member='LayoutUpdated'"
+            for observer in (observer_a, observer_b):
+                expect_method_return(
+                    await timed_call(
+                        observer,
+                        Message(
+                            destination="org.freedesktop.DBus",
+                            path="/org/freedesktop/DBus",
+                            interface="org.freedesktop.DBus",
+                            member="AddMatch",
+                            signature="s",
+                            body=[match],
+                        ),
+                    )
+                )
+
+            def layout_updated(value):
+                return Message(
+                    message_type=MessageType.SIGNAL,
+                    path="/com/canonical/dbusmenu",
+                    interface="com.canonical.dbusmenu",
+                    member="LayoutUpdated",
+                    signature="u",
+                    body=[value],
+                )
+
+            try:
+                allowed_client = await connect_bus(allowed_proxy)
+                try:
+                    event_group = await call(
+                        allowed_client,
+                        BACKEND,
+                        "EventGroup",
+                        "s",
+                        ["event-group"],
+                    )
+                    self.assertEqual(expect_method_return(event_group, "s"), ["event-group"])
+                    allowed_client.send(layout_updated(17))
+                    self.assertEqual(await asyncio.wait_for(received_a.get(), 2), 17)
+                finally:
+                    allowed_client.disconnect()
+
+                for proxy in (no_rule_proxy, wrong_rule_proxy):
+                    client = await connect_bus(proxy)
+                    try:
+                        client.send(layout_updated(18))
+                        with self.assertRaises(asyncio.TimeoutError):
+                            await asyncio.wait_for(received_a.get(), 0.2)
+                    finally:
+                        client.disconnect()
+
+                multi_client = await connect_bus(multi_proxy)
+                try:
+                    multi_client.send(layout_updated(19))
+                    self.assertEqual(await asyncio.wait_for(received_a.get(), 2), 19)
+                    self.assertEqual(await asyncio.wait_for(received_b.get(), 2), 19)
+                finally:
+                    multi_client.disconnect()
+            finally:
+                observer_a.disconnect()
+                observer_b.disconnect()
+
+        run_async(exercise())
+        log = self.process_log(multi_process)
+        self.assertGreaterEqual(log.count("client_broadcast_signal_policy"), 2, log)
+        self.assertIn("client_to_backend", log)
 
     def test_match_rules_install_remove_and_reject_eavesdrop(self):
         backend = self.start_bus()
@@ -455,7 +610,7 @@ class RealBusTests(E2ECase):
                 mode="filter",
                 policy={
                     "talk": [{"kind": "pid_id", "base": "org.example.Worker"}],
-                    "broadcasts": [
+                    "backend_broadcast_signals": [
                         {
                             "name": {"kind": "pid_id", "base": "org.example.Worker"},
                             "path": {"kind": "exact", "value": SERVICE_PATH},
@@ -607,7 +762,7 @@ class RealBusTests(E2ECase):
                     "backend",
                     mode="filter",
                     policy={
-                        "calls": [
+                        "client_calls": [
                             {
                                 "name": {
                                     "kind": "pid_id",
@@ -834,7 +989,7 @@ class RealBusTests(E2ECase):
         backend = self.start_bus()
         self.start_service(backend)
         policy = {
-            "calls": [
+            "client_calls": [
                 {
                     "name": {"kind": "exact", "base": BACKEND},
                     "path": {"kind": "exact", "value": SERVICE_PATH},
@@ -1011,7 +1166,7 @@ class RealBusTests(E2ECase):
                     "see": [{"kind": "exact", "base": BACKEND}],
                     "talk": [{"kind": "exact", "base": CONTROL}],
                     "own": [{"kind": "exact", "base": "org.example.ClientOwned"}],
-                    "calls": [
+                    "client_calls": [
                         {
                             "name": {"kind": "exact", "base": BACKEND},
                             "path": {"kind": "exact", "value": SERVICE_PATH},
@@ -1112,7 +1267,7 @@ class RealBusTests(E2ECase):
                         {"kind": "exact", "base": CONTROL},
                         {"kind": "exact", "base": "org.freedesktop.DBus"},
                     ],
-                    "broadcasts": [
+                    "backend_broadcast_signals": [
                         {
                             "name": {"kind": "exact", "base": "org.freedesktop.DBus"},
                             "path": {"kind": "exact", "value": "/org/freedesktop/DBus"},

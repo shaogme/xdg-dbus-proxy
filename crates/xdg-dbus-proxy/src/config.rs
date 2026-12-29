@@ -176,6 +176,7 @@ impl Config {
         reject_removed_sloppy_names(&value)?;
         reject_removed_logging_events(&value)?;
         reject_removed_start_services(&value)?;
+        reject_removed_policy_fields(&value)?;
         let config = from_value::<ConfigFile>(value)
             .map_err(|error| format!("invalid configuration shape: {error}"))?;
         validate_config(config)
@@ -233,6 +234,35 @@ fn reject_removed_start_services(value: &Value) -> Result<(), String> {
             "policy.start_services was removed; migrate it to policy.activation.start (configuration version remains 1)"
                 .to_owned(),
         );
+    }
+    Ok(())
+}
+
+fn reject_removed_policy_fields(value: &Value) -> Result<(), String> {
+    let Some(proxies) = value.get("proxies").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    let replacements = [
+        ("calls", "client_calls"),
+        ("broadcasts", "backend_broadcast_signals"),
+        ("callbacks", "backend_callbacks"),
+        ("unicast_signals", "backend_unicast_signals"),
+    ];
+    for proxy in proxies {
+        let Some(policy) = proxy
+            .as_object()
+            .and_then(|fields| fields.get("policy"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (removed, replacement) in replacements {
+            if policy.contains_key(removed) {
+                return Err(format!(
+                    "policy.{removed} was removed; use policy.{replacement} (configuration version remains 1)"
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -797,7 +827,7 @@ mod tests {
     fn version_one_accepts_unique_selectors_for_policy_rules() {
         let unique = FILTER_CONFIG.replace(
             "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
-            "\"policy\": {\"see\": [{\"kind\": \"unique\"}], \"talk\": [{\"kind\": \"unique\"}], \"calls\": [{\"name\": {\"kind\": \"unique\"}, \"member\": \"Ping\"}], \"broadcasts\": [{\"name\": {\"kind\": \"unique\"}, \"member\": \"Changed\"}]}",
+            "\"policy\": {\"see\": [{\"kind\": \"unique\"}], \"talk\": [{\"kind\": \"unique\"}], \"client_calls\": [{\"name\": {\"kind\": \"unique\"}, \"member\": \"Ping\"}], \"backend_broadcast_signals\": [{\"name\": {\"kind\": \"unique\"}, \"member\": \"Changed\"}]}",
         );
 
         assert!(Config::parse(unique.as_bytes()).is_ok());
@@ -805,6 +835,39 @@ mod tests {
             parse_error(&unique.replace("\"kind\": \"unique\"", "\"kind\": \"any\""))
                 .contains("any")
         );
+    }
+
+    #[test]
+    fn version_one_accepts_directional_signal_policy_fields() {
+        let configured = FILTER_CONFIG.replace(
+            "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}",
+            "\"policy\": {\"client_calls\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Visible\"}, \"member\": \"Identify\"}], \"client_broadcast_signals\": [{\"path\": {\"kind\": \"exact\", \"value\": \"/com/canonical/dbusmenu\"}, \"interface\": \"com.canonical.dbusmenu\", \"member\": \"LayoutUpdated\"}], \"backend_broadcast_signals\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Service\"}, \"interface\": \"org.example.Events\", \"member\": \"Changed\"}], \"backend_callbacks\": [], \"backend_unicast_signals\": []}",
+        );
+
+        assert!(Config::parse(configured.as_bytes()).is_ok());
+        assert!(configured.contains("\"version\": 1"));
+    }
+
+    #[test]
+    fn version_one_reports_migration_names_for_removed_policy_fields() {
+        let old_policy =
+            "\"policy\": {\"talk\": [{\"kind\": \"exact\", \"base\": \"org.example.Visible\"}]}";
+        for (old, new) in [
+            ("calls", "client_calls"),
+            ("broadcasts", "backend_broadcast_signals"),
+            ("callbacks", "backend_callbacks"),
+            ("unicast_signals", "backend_unicast_signals"),
+        ] {
+            let legacy =
+                FILTER_CONFIG.replace(old_policy, &format!("\"policy\": {{\"{old}\": []}}"));
+            let error = parse_error(&legacy);
+            assert!(
+                error.contains(&format!("policy.{old} was removed")),
+                "{error}"
+            );
+            assert!(error.contains(&format!("policy.{new}")), "{error}");
+            assert!(error.contains("version remains 1"), "{error}");
+        }
     }
 
     #[test]
@@ -916,14 +979,14 @@ mod tests {
     fn version_one_accepts_separate_backend_inbound_rule_groups() {
         let policy = r#""policy": {
             "own": [{"kind": "exact", "base": "org.example.Owner"}],
-            "callbacks": [{
+            "backend_callbacks": [{
                 "sender": {"kind": "exact", "base": "org.example.Service"},
                 "destination": {"kind": "exact", "base": "org.example.Client"},
                 "path": {"kind": "exact", "value": "/org/example/Client"},
                 "interface": "org.example.Client1",
                 "member": "Notify"
             }],
-            "unicast_signals": [{
+            "backend_unicast_signals": [{
                 "sender": {"kind": "unique"},
                 "destination": {"kind": "unique"},
                 "interface": "org.example.Events1",
@@ -1235,7 +1298,7 @@ mod tests {
             .replace("\"mode\": \"opaque\",", "\"mode\": \"filter\",")
             .replace(
                 "\"default_backend\": \"host\"",
-                "\"default_backend\": \"host\", \"policy\": {\"calls\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Service\"}, \"arguments\": [{\"index\": 0, \"signature\": \"i\", \"equals\": \"1\"}]}]}",
+                "\"default_backend\": \"host\", \"policy\": {\"client_calls\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Service\"}, \"arguments\": [{\"index\": 0, \"signature\": \"i\", \"equals\": \"1\"}]}]}",
             );
         assert!(Config::parse(config.as_bytes()).is_err());
     }
@@ -1248,7 +1311,7 @@ mod tests {
                 .replace(
                     "\"default_backend\": \"host\"",
                     &format!(
-                        "\"default_backend\": \"host\", \"policy\": {{\"calls\": [{{\"name\": {{\"kind\": \"exact\", \"base\": \"org.example.Service\"}}, \"arguments\": [{{\"index\": {index}, \"signature\": \"s\", \"equals\": \"value\"}}]}}]}}"
+                        "\"default_backend\": \"host\", \"policy\": {{\"client_calls\": [{{\"name\": {{\"kind\": \"exact\", \"base\": \"org.example.Service\"}}, \"arguments\": [{{\"index\": {index}, \"signature\": \"s\", \"equals\": \"value\"}}]}}]}}"
                     ),
                 )
         };
@@ -1263,7 +1326,7 @@ mod tests {
             .replace("\"mode\": \"opaque\",", "\"mode\": \"filter\",")
             .replace(
                 "\"default_backend\": \"host\"",
-                "\"default_backend\": \"host\", \"policy\": {\"calls\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Service\"}, \"arguments\": [{\"index\": 0, \"signature\": \"s\", \"equals\": \"value\", \"range\": {\"min\": 0, \"max\": 1}}]}]}",
+                "\"default_backend\": \"host\", \"policy\": {\"client_calls\": [{\"name\": {\"kind\": \"exact\", \"base\": \"org.example.Service\"}, \"arguments\": [{\"index\": 0, \"signature\": \"s\", \"equals\": \"value\", \"range\": {\"min\": 0, \"max\": 1}}]}]}",
             );
         assert!(Config::parse(base.as_bytes()).is_err());
 

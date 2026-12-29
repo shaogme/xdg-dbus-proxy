@@ -58,7 +58,7 @@ class DynamicPolicyTests(E2ECase):
                 "backend",
                 mode="filter",
                 policy={
-                    "calls": [
+                    "client_calls": [
                         call_rule("DynamicAllow"),
                         call_rule("DynamicDeny"),
                         call_rule("DynamicSynthetic", synthetic=True),
@@ -141,7 +141,7 @@ class DynamicPolicyTests(E2ECase):
                 self.artifact_dir / "wrong-uid-policy-proxy.sock",
                 "backend",
                 mode="filter",
-                policy={"calls": [call_rule]},
+                policy={"client_calls": [call_rule]},
                 dynamic_policy={
                     "socket_path": str(dynamic_path),
                     "timeout_ms": 200,

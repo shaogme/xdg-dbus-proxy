@@ -192,14 +192,14 @@ class LinuxBoundaryTests(E2ECase):
                 mode="filter",
                 policy={
                     "own": [{"kind": "namespace", "base": "org.example"}],
-                    "calls": [
+                    "client_calls": [
                         {
                             "name": {"kind": "exact", "base": "org.example.Service"},
                             "interface": "org.example.Fixture",
                             "member": "TriggerCallback",
                         }
                     ],
-                    "callbacks": [
+                    "backend_callbacks": [
                         {
                             "sender": {
                                 "kind": "exact",

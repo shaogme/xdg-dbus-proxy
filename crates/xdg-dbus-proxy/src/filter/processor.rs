@@ -264,9 +264,9 @@ impl FilterProcessor {
                         .transpose();
                     let signal_allowed = match header.destination() {
                         None => self.policy.allows_client_signal(header, context),
-                        Some(destination) => {
-                            self.policy.allows_unicast_signal(destination, context)
-                        }
+                        Some(destination) => self
+                            .policy
+                            .allows_client_unicast_signal(destination, context),
                     };
                     (signal_allowed, route)
                 };
@@ -530,9 +530,9 @@ mod tests {
     };
     use proxy_policy::{
         AccessLevel, ActivationRule, AliasSpec, BroadcastRule, BusManagementCall,
-        ClientDestinationSelector, InboundRule, ManagementDecision, MessageRule, NameOwnerChange,
-        NamePattern, NamePatternKind, PathPattern, PathPatternKind, Policy, PolicyContext,
-        PolicyNameSelector, RouteRule, Router, SharedOwnerTracker,
+        ClientBroadcastSignalRule, ClientDestinationSelector, InboundRule, ManagementDecision,
+        MessageRule, NameOwnerChange, NamePattern, NamePatternKind, PathPattern, PathPatternKind,
+        Policy, PolicyContext, PolicyNameSelector, RouteRule, Router, SharedOwnerTracker,
     };
     use proxy_runtime::DynamicPolicyConfig;
     use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor};
@@ -776,6 +776,82 @@ mod tests {
         assert_eq!(denied.header().kind(), MessageKind::Error);
         assert_eq!(denied.header().reply_serial(), Some(17));
         assert_eq!(denied.header().error_name(), Some(BUS_ERROR_ACCESS_DENIED));
+    }
+
+    #[tokio::test]
+    async fn client_broadcast_signal_rule_forwards_without_a_client_match_subscription() {
+        let mut policy = Policy::new();
+        policy.add_client_broadcast_signal_rule(
+            ClientBroadcastSignalRule::new(
+                Some(PathPattern::new(PathPatternKind::Exact, "/com/canonical/dbusmenu").unwrap()),
+                "com.canonical.dbusmenu",
+                "LayoutUpdated",
+            )
+            .unwrap(),
+        );
+        policy
+            .add_access(
+                AccessLevel::Talk,
+                NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
+            )
+            .unwrap();
+        let mut processor = Helpers::processor_with_policy(policy);
+        let matching = MessageBuilder::new(MessageKind::Signal, 18, ByteOrder::Little)
+            .path("/com/canonical/dbusmenu")
+            .interface("com.canonical.dbusmenu")
+            .member("LayoutUpdated")
+            .build()
+            .unwrap();
+        let wrong_member = MessageBuilder::new(MessageKind::Signal, 19, ByteOrder::Little)
+            .path("/com/canonical/dbusmenu")
+            .interface("com.canonical.dbusmenu")
+            .member("ItemsPropertiesUpdated")
+            .build()
+            .unwrap();
+
+        let allowed = processor
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(matching, 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0].destination(), FrameDestination::Backend);
+        let forwarded = Frame::parse(allowed[0].bytes().to_vec(), 1024).unwrap();
+        assert_eq!(forwarded.header().member(), Some("LayoutUpdated"));
+
+        let denied = processor
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(wrong_member, 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(denied.is_empty());
+
+        let unicast = MessageBuilder::new(MessageKind::Signal, 20, ByteOrder::Little)
+            .path("/com/canonical/dbusmenu")
+            .interface("com.canonical.dbusmenu")
+            .member("LayoutUpdated")
+            .destination("org.example.Service")
+            .build()
+            .unwrap();
+        let forwarded_unicast = processor
+            .process(
+                FrameDirection::ClientToBackend,
+                Frame::parse(unicast, 1024).unwrap(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forwarded_unicast.len(), 1);
+        assert_eq!(
+            forwarded_unicast[0].destination(),
+            FrameDestination::Backend
+        );
     }
 
     #[tokio::test]
@@ -1154,7 +1230,7 @@ mod tests {
     #[tokio::test]
     async fn call_rule_visibility_does_not_grant_unmatched_method_calls() {
         let mut policy = Policy::new();
-        policy.add_call_rule(
+        policy.add_client_call_rule(
             MessageRule::new(
                 NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
                 None,
@@ -1223,7 +1299,7 @@ mod tests {
         let name = "org.example.Service";
         let call_policy = || {
             let mut policy = Policy::new();
-            policy.add_call_rule(
+            policy.add_client_call_rule(
                 MessageRule::new(
                     NamePattern::new(NamePatternKind::Exact, name).unwrap(),
                     None,
@@ -1382,7 +1458,7 @@ mod tests {
             assert_eq!(sent as usize, response.len());
         });
         let mut policy = Policy::new();
-        policy.add_call_rule(
+        policy.add_client_call_rule(
             MessageRule::new(
                 NamePattern::new(NamePatternKind::Exact, name).unwrap(),
                 None,
@@ -1839,7 +1915,7 @@ mod tests {
         .unwrap();
         let owners = SharedOwnerTracker::new(32).unwrap();
         let mut policy = Policy::new();
-        policy.add_callback_rule(
+        policy.add_backend_callback_rule(
             InboundRule::new(
                 NamePattern::new(NamePatternKind::Exact, sender_visible).unwrap(),
                 ClientDestinationSelector::WellKnown(
@@ -1851,7 +1927,7 @@ mod tests {
             )
             .unwrap(),
         );
-        policy.add_unicast_signal_rule(
+        policy.add_backend_unicast_signal_rule(
             InboundRule::new(
                 NamePattern::new(NamePatternKind::Exact, sender_visible).unwrap(),
                 ClientDestinationSelector::Unique,
@@ -2205,7 +2281,7 @@ mod tests {
     #[tokio::test]
     async fn unique_broadcast_policy_keeps_match_and_message_constraints() {
         let mut policy = Policy::new();
-        policy.add_broadcast_rule(BroadcastRule::new(
+        policy.add_backend_broadcast_signal_rule(BroadcastRule::new(
             MessageRule::new(
                 PolicyNameSelector::Unique,
                 Some(PathPattern::new(PathPatternKind::Exact, "/org/example/Events").unwrap()),
@@ -2282,7 +2358,7 @@ mod tests {
                 NamePattern::new(NamePatternKind::Exact, "org.freedesktop.DBus").unwrap(),
             )
             .unwrap();
-        policy.add_broadcast_rule(BroadcastRule::new(
+        policy.add_backend_broadcast_signal_rule(BroadcastRule::new(
             MessageRule::new(
                 NamePattern::new(NamePatternKind::Exact, "org.example.Service").unwrap(),
                 None,

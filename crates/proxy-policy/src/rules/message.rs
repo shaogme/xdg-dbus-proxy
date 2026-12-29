@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use dbus_wire::{BodyValue, Header};
+use dbus_wire::{BodyValue, Header, MessageKind};
 
 use super::{PolicyError, validation::RuleValidation};
 use crate::{ArgumentValue, BodyPredicate, NamePattern, PathPattern, PolicyNameSelector};
@@ -18,6 +18,13 @@ pub struct MessageRule {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BroadcastRule {
     rule: MessageRule,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClientBroadcastSignalRule {
+    path: Option<PathPattern>,
+    interface: String,
+    member: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -248,6 +255,39 @@ impl BroadcastRule {
         process_id: Option<u32>,
     ) -> bool {
         self.rule.matches_identity(sender, header, process_id)
+    }
+}
+
+impl ClientBroadcastSignalRule {
+    pub fn new(
+        path: Option<PathPattern>,
+        interface: impl Into<String>,
+        member: impl Into<String>,
+    ) -> Result<Self, PolicyError> {
+        let interface = interface.into();
+        if !RuleValidation::valid_dotted_identifier(&interface) {
+            return Err(PolicyError::InvalidInterface);
+        }
+        let member = member.into();
+        if !RuleValidation::valid_identifier(&member) {
+            return Err(PolicyError::InvalidMember);
+        }
+        Ok(Self {
+            path,
+            interface,
+            member,
+        })
+    }
+
+    pub fn matches(&self, header: &Header) -> bool {
+        header.kind() == MessageKind::Signal
+            && header.destination().is_none()
+            && self
+                .path
+                .as_ref()
+                .is_none_or(|pattern| header.path().is_some_and(|path| pattern.matches(path)))
+            && header.interface() == Some(self.interface.as_str())
+            && header.member() == Some(self.member.as_str())
     }
 }
 

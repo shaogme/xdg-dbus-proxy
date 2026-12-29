@@ -13,8 +13,8 @@ use std::{
 
 use libc::{F_DUPFD_CLOEXEC, fcntl};
 use proxy_policy::{
-    AccessLevel, ActivationRule, BroadcastRule, MessageRule, NamePattern, NamePatternKind, Policy,
-    PolicyNameSelector, Router,
+    AccessLevel, ActivationRule, BroadcastRule, ClientBroadcastSignalRule, MessageRule,
+    NamePattern, NamePatternKind, PathPattern, Policy, PolicyNameSelector, Router,
 };
 
 use crate::{
@@ -47,8 +47,11 @@ Proxy options (apply to the preceding ADDRESS PATH pair):
   --activation-start=NAME        Allow explicit and implicit activation for NAME or NAME.*; repeatable
   --activation-list=NAME         Show NAME or NAME.* in ListActivatableNames; repeatable
   --own=NAME                     Grant OWN access; repeatable
-  --call=NAME=RULE               Add a method-call rule; repeatable
-  --broadcast=NAME=RULE          Add a broadcast-signal rule; repeatable
+  --client-call=NAME=RULE        Add a client-to-backend method-call rule; repeatable
+  --client-broadcast-signal=INTERFACE.MEMBER[@PATH]
+                                  Add a client-to-backend broadcast-signal rule; repeatable
+  --backend-broadcast-signal=NAME=RULE
+                                  Add a backend-to-client broadcast-signal rule; repeatable
   --auth-identity=proxy|peer     Select the backend authentication identity
   --remove-stale-socket          Remove a verified stale listener path
 
@@ -76,8 +79,9 @@ struct ProxyOptions {
     activation_start: Vec<ActivationRule>,
     activation_list: Vec<ActivationRule>,
     own: Vec<NamePattern>,
-    calls: Vec<MessageRule>,
-    broadcasts: Vec<BroadcastRule>,
+    client_calls: Vec<MessageRule>,
+    client_broadcast_signals: Vec<ClientBroadcastSignalRule>,
+    backend_broadcast_signals: Vec<BroadcastRule>,
 }
 
 #[derive(Debug)]
@@ -286,8 +290,9 @@ impl ParseState {
                 activation_start: Vec::new(),
                 activation_list: Vec::new(),
                 own: Vec::new(),
-                calls: Vec::new(),
-                broadcasts: Vec::new(),
+                client_calls: Vec::new(),
+                client_broadcast_signals: Vec::new(),
+                backend_broadcast_signals: Vec::new(),
             });
         } else {
             self.options.pending_address = Some(operand);
@@ -361,12 +366,30 @@ impl ParseState {
             value if value.starts_with("--own=") => {
                 proxy.own.push(parse_name(&value[6..], "--own")?)
             }
+            "--call" => return Err("--call was removed; use --client-call".to_owned()),
             value if value.starts_with("--call=") => {
-                proxy.calls.push(parse_call_rule(&value[7..], "--call")?)
+                return Err("--call was removed; use --client-call".to_owned());
+            }
+            "--broadcast" => {
+                return Err("--broadcast was removed; use --backend-broadcast-signal".to_owned());
             }
             value if value.starts_with("--broadcast=") => {
-                let rule = parse_call_rule(&value[12..], "--broadcast")?;
-                proxy.broadcasts.push(BroadcastRule::new(rule));
+                return Err("--broadcast was removed; use --backend-broadcast-signal".to_owned());
+            }
+            value if value.starts_with("--client-call=") => proxy
+                .client_calls
+                .push(parse_call_rule(&value[14..], "--client-call")?),
+            value if value.starts_with("--client-broadcast-signal=") => proxy
+                .client_broadcast_signals
+                .push(parse_client_broadcast_signal_rule(
+                    &value[26..],
+                    "--client-broadcast-signal",
+                )?),
+            value if value.starts_with("--backend-broadcast-signal=") => {
+                let rule = parse_call_rule(&value[27..], "--backend-broadcast-signal")?;
+                proxy
+                    .backend_broadcast_signals
+                    .push(BroadcastRule::new(rule));
             }
             value if value.starts_with("--auth-identity=") => {
                 let identity = &value[16..];
@@ -428,11 +451,14 @@ impl ProxyOptions {
                 .add_own(pattern)
                 .map_err(|error| format!("invalid OWN selector: {error:?}"))?;
         }
-        for rule in self.calls {
-            policy.add_call_rule(rule);
+        for rule in self.client_calls {
+            policy.add_client_call_rule(rule);
         }
-        for rule in self.broadcasts {
-            policy.add_broadcast_rule(rule);
+        for rule in self.client_broadcast_signals {
+            policy.add_client_broadcast_signal_rule(rule);
+        }
+        for rule in self.backend_broadcast_signals {
+            policy.add_backend_broadcast_signal_rule(rule);
         }
         let router = Router::new(
             [String::from("default")],
@@ -603,7 +629,12 @@ fn is_global_option(text: &str) -> bool {
 fn is_proxy_option(text: &str) -> bool {
     matches!(
         text,
-        "--filter" | "--log" | "--sloppy-names" | "--remove-stale-socket"
+        "--filter"
+            | "--log"
+            | "--sloppy-names"
+            | "--remove-stale-socket"
+            | "--call"
+            | "--broadcast"
     ) || [
         "--log-level=",
         "--log-format=",
@@ -617,6 +648,9 @@ fn is_proxy_option(text: &str) -> bool {
         "--own=",
         "--call=",
         "--broadcast=",
+        "--client-call=",
+        "--client-broadcast-signal=",
+        "--backend-broadcast-signal=",
         "--auth-identity=",
     ]
     .iter()
@@ -725,6 +759,26 @@ fn parse_call_rule(value: &str, option: &str) -> Result<MessageRule, String> {
         .ok_or_else(|| format!("{option} requires NAME=RULE"))?;
     MessageRule::parse_legacy(parse_policy_selector(name, option)?, rule)
         .map_err(|_| format!("{option} contains an invalid method or path rule"))
+}
+
+fn parse_client_broadcast_signal_rule(
+    value: &str,
+    option: &str,
+) -> Result<ClientBroadcastSignalRule, String> {
+    let (method, path) = match value.split_once('@') {
+        Some((method, path)) if !path.is_empty() && !path.contains('@') => {
+            let path = PathPattern::parse_legacy(path)
+                .map_err(|_| format!("{option} requires INTERFACE.MEMBER[@PATH]"))?;
+            (method, Some(path))
+        }
+        Some(_) => return Err(format!("{option} requires INTERFACE.MEMBER[@PATH]")),
+        None => (value, None),
+    };
+    let (interface, member) = method
+        .rsplit_once('.')
+        .ok_or_else(|| format!("{option} requires INTERFACE.MEMBER[@PATH]"))?;
+    ClientBroadcastSignalRule::new(path, interface, member)
+        .map_err(|_| format!("{option} requires INTERFACE.MEMBER[@PATH]"))
 }
 
 fn write_output(mut output: impl Write, text: &str) -> i32 {
@@ -904,8 +958,9 @@ mod tests {
                 "--filter",
                 "--see=:*",
                 "--talk=:*",
-                "--call=:*=org.example.Service.Ping",
-                "--broadcast=:*=org.example.Events.Changed",
+                "--client-call=:*=org.example.Service.Ping",
+                "--backend-broadcast-signal=:*=org.example.Events.Changed",
+                "--client-broadcast-signal=com.canonical.dbusmenu.LayoutUpdated@/com/canonical/dbusmenu",
             ]
             .map(OsString::from)
             .to_vec(),
@@ -916,8 +971,9 @@ mod tests {
         };
         assert!(options.proxies[0].see[0].matches(":1.42"));
         assert!(options.proxies[0].talk[0].matches(":1.42"));
-        assert_eq!(options.proxies[0].calls.len(), 1);
-        assert_eq!(options.proxies[0].broadcasts.len(), 1);
+        assert_eq!(options.proxies[0].client_calls.len(), 1);
+        assert_eq!(options.proxies[0].backend_broadcast_signals.len(), 1);
+        assert_eq!(options.proxies[0].client_broadcast_signals.len(), 1);
 
         let own = Options::parse(
             ["unix:path=/run/a", "/tmp/a.sock", "--own=:*"]
@@ -925,6 +981,47 @@ mod tests {
                 .to_vec(),
         );
         assert!(own.is_err());
+    }
+
+    #[test]
+    fn removed_direction_ambiguous_cli_options_suggest_replacements() {
+        for (option, replacement) in [
+            (
+                "--call=org.example.Service=org.example.Service.Ping",
+                "--client-call",
+            ),
+            (
+                "--broadcast=org.example.Service=org.example.Events.Changed",
+                "--backend-broadcast-signal",
+            ),
+        ] {
+            let error = Options::parse(
+                ["unix:path=/run/a", "/tmp/a.sock", option]
+                    .map(OsString::from)
+                    .to_vec(),
+            )
+            .unwrap_err();
+            assert!(error.contains("was removed"), "{error}");
+            assert!(error.contains(replacement), "{error}");
+        }
+
+        for rule in [
+            "com.canonical.dbusmenu.LayoutUpdated@",
+            "com.canonical.dbusmenu.*",
+            "com.canonical.dbusmenu.LayoutUpdated@not/a/path",
+        ] {
+            let error = Options::parse(
+                [
+                    "unix:path=/run/a",
+                    "/tmp/a.sock",
+                    &format!("--client-broadcast-signal={rule}"),
+                ]
+                .map(OsString::from)
+                .to_vec(),
+            )
+            .unwrap_err();
+            assert!(error.contains("INTERFACE.MEMBER[@PATH]"), "{error}");
+        }
     }
 
     #[test]

@@ -302,7 +302,7 @@ impl<'a> ClientCallProcessor<'a> {
                     .filter(|name| !Header::is_valid_unique_name(name))
                     .flat_map(|name| {
                         self.policy
-                            .matching_call_rules_with_body(&name, header, body, context)
+                            .matching_client_call_rules_with_body(&name, header, body, context)
                             .into_iter()
                             .map(move |rule| (name.clone(), rule.clone()))
                     })

@@ -1,7 +1,7 @@
 use proxy_policy::{
-    AccessLevel, ActivationRule, BodyPredicate, BroadcastRule, ClientDestinationSelector,
-    InboundRule, MessageRule, NamePattern, NamePatternKind, PathPattern, PathPatternKind, Policy,
-    PolicyNameSelector, PredicateValue,
+    AccessLevel, ActivationRule, BodyPredicate, BroadcastRule, ClientBroadcastSignalRule,
+    ClientDestinationSelector, InboundRule, MessageRule, NamePattern, NamePatternKind, PathPattern,
+    PathPatternKind, Policy, PolicyNameSelector, PredicateValue,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{Number, Value};
@@ -148,6 +148,14 @@ struct BroadcastRuleFile {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ClientBroadcastSignalRuleFile {
+    path: Option<PathPatternFile>,
+    interface: String,
+    member: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InboundRuleFile {
     sender: PolicyNameSelectorFile,
     destination: ClientDestinationSelectorFile,
@@ -167,13 +175,15 @@ pub(super) struct PolicyFile {
     own: Vec<NamePatternFile>,
     activation: Option<ActivationFile>,
     #[serde(default)]
-    calls: Vec<CallRuleFile>,
+    client_calls: Vec<CallRuleFile>,
     #[serde(default)]
-    broadcasts: Vec<BroadcastRuleFile>,
+    client_broadcast_signals: Vec<ClientBroadcastSignalRuleFile>,
     #[serde(default)]
-    callbacks: Vec<InboundRuleFile>,
+    backend_broadcast_signals: Vec<BroadcastRuleFile>,
     #[serde(default)]
-    unicast_signals: Vec<InboundRuleFile>,
+    backend_callbacks: Vec<InboundRuleFile>,
+    #[serde(default)]
+    backend_unicast_signals: Vec<InboundRuleFile>,
 }
 
 pub(super) struct PolicyConfig;
@@ -204,24 +214,27 @@ impl PolicyConfig {
                 result.add_activation_list(convert_activation_selector(selector)?);
             }
         }
-        for call in policy.calls {
-            result.add_call_rule(convert_call_rule(call)?);
+        for call in policy.client_calls {
+            result.add_client_call_rule(convert_call_rule(call)?);
         }
-        for broadcast in policy.broadcasts {
+        for signal in policy.client_broadcast_signals {
+            result.add_client_broadcast_signal_rule(convert_client_broadcast_signal_rule(signal)?);
+        }
+        for broadcast in policy.backend_broadcast_signals {
             let rule = MessageRule::new(
                 convert_policy_name_selector(broadcast.name)?,
                 broadcast.path.map(convert_path_pattern).transpose()?,
                 broadcast.interface,
                 broadcast.member,
             )
-            .map_err(|error| format!("invalid broadcast rule: {error:?}"))?;
-            result.add_broadcast_rule(BroadcastRule::new(rule));
+            .map_err(|error| format!("invalid backend broadcast signal rule: {error:?}"))?;
+            result.add_backend_broadcast_signal_rule(BroadcastRule::new(rule));
         }
-        for callback in policy.callbacks {
-            result.add_callback_rule(convert_inbound_rule(callback)?);
+        for callback in policy.backend_callbacks {
+            result.add_backend_callback_rule(convert_inbound_rule(callback)?);
         }
-        for signal in policy.unicast_signals {
-            result.add_unicast_signal_rule(convert_inbound_rule(signal)?);
+        for signal in policy.backend_unicast_signals {
+            result.add_backend_unicast_signal_rule(convert_inbound_rule(signal)?);
         }
         Ok(result)
     }
@@ -276,6 +289,17 @@ fn convert_inbound_rule(rule: InboundRuleFile) -> Result<InboundRule, String> {
         rule.member,
     )
     .map_err(|error| format!("invalid inbound rule: {error:?}"))
+}
+
+fn convert_client_broadcast_signal_rule(
+    rule: ClientBroadcastSignalRuleFile,
+) -> Result<ClientBroadcastSignalRule, String> {
+    ClientBroadcastSignalRule::new(
+        rule.path.map(convert_path_pattern).transpose()?,
+        rule.interface,
+        rule.member,
+    )
+    .map_err(|error| format!("invalid client broadcast signal rule: {error:?}"))
 }
 
 fn convert_client_destination_pattern(

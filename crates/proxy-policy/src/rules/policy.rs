@@ -1,8 +1,8 @@
 use dbus_wire::{Header, MatchMessage, MessageKind};
 
 use super::{
-    AccessLevel, BroadcastRule, BusManagementCall, InboundRule, ManagementDecision, MessageRule,
-    PolicyContext, PolicyError, SessionPolicyState,
+    AccessLevel, BroadcastRule, BusManagementCall, ClientBroadcastSignalRule, InboundRule,
+    ManagementDecision, MessageRule, PolicyContext, PolicyError, SessionPolicyState,
     management_policy::{ManagementCallContext, ManagementPolicy},
     pid_policy::PidPolicyMatcher,
     validation::RuleValidation,
@@ -18,10 +18,11 @@ pub struct Policy {
     see: Vec<PolicyNameSelector>,
     talk: Vec<PolicyNameSelector>,
     management: ManagementPolicy,
-    calls: Vec<MessageRule>,
-    broadcasts: Vec<BroadcastRule>,
-    callbacks: Vec<InboundRule>,
-    unicast_signals: Vec<InboundRule>,
+    client_calls: Vec<MessageRule>,
+    client_broadcast_signals: Vec<ClientBroadcastSignalRule>,
+    backend_broadcast_signals: Vec<BroadcastRule>,
+    backend_callbacks: Vec<InboundRule>,
+    backend_unicast_signals: Vec<InboundRule>,
 }
 
 impl Policy {
@@ -41,20 +42,20 @@ impl Policy {
         self.management.own_patterns()
     }
 
-    pub(super) fn call_rules(&self) -> &[MessageRule] {
-        &self.calls
+    pub(super) fn client_call_rules(&self) -> &[MessageRule] {
+        &self.client_calls
     }
 
-    pub(super) fn broadcast_rules(&self) -> &[BroadcastRule] {
-        &self.broadcasts
+    pub(super) fn backend_broadcast_signal_rules(&self) -> &[BroadcastRule] {
+        &self.backend_broadcast_signals
     }
 
-    pub(super) fn callback_rules(&self) -> &[InboundRule] {
-        &self.callbacks
+    pub(super) fn backend_callback_rules(&self) -> &[InboundRule] {
+        &self.backend_callbacks
     }
 
-    pub(super) fn unicast_signal_rules(&self) -> &[InboundRule] {
-        &self.unicast_signals
+    pub(super) fn backend_unicast_signal_rules(&self) -> &[InboundRule] {
+        &self.backend_unicast_signals
     }
 
     pub fn add_access(
@@ -106,27 +107,33 @@ impl Policy {
         self.management.filter_activatable_names(names, backend)
     }
 
-    pub fn add_call_rule(&mut self, rule: MessageRule) {
-        if !self.calls.contains(&rule) {
-            self.calls.push(rule);
+    pub fn add_client_call_rule(&mut self, rule: MessageRule) {
+        if !self.client_calls.contains(&rule) {
+            self.client_calls.push(rule);
         }
     }
 
-    pub fn add_broadcast_rule(&mut self, rule: BroadcastRule) {
-        if !self.broadcasts.contains(&rule) {
-            self.broadcasts.push(rule);
+    pub fn add_client_broadcast_signal_rule(&mut self, rule: ClientBroadcastSignalRule) {
+        if !self.client_broadcast_signals.contains(&rule) {
+            self.client_broadcast_signals.push(rule);
         }
     }
 
-    pub fn add_callback_rule(&mut self, rule: InboundRule) {
-        if !self.callbacks.contains(&rule) {
-            self.callbacks.push(rule);
+    pub fn add_backend_broadcast_signal_rule(&mut self, rule: BroadcastRule) {
+        if !self.backend_broadcast_signals.contains(&rule) {
+            self.backend_broadcast_signals.push(rule);
         }
     }
 
-    pub fn add_unicast_signal_rule(&mut self, rule: InboundRule) {
-        if !self.unicast_signals.contains(&rule) {
-            self.unicast_signals.push(rule);
+    pub fn add_backend_callback_rule(&mut self, rule: InboundRule) {
+        if !self.backend_callbacks.contains(&rule) {
+            self.backend_callbacks.push(rule);
+        }
+    }
+
+    pub fn add_backend_unicast_signal_rule(&mut self, rule: InboundRule) {
+        if !self.backend_unicast_signals.contains(&rule) {
+            self.backend_unicast_signals.push(rule);
         }
     }
 
@@ -174,7 +181,12 @@ impl Policy {
         )
     }
 
-    pub fn allows_call(&self, name: &str, header: &Header, context: PolicyContext<'_>) -> bool {
+    pub fn allows_client_call(
+        &self,
+        name: &str,
+        header: &Header,
+        context: PolicyContext<'_>,
+    ) -> bool {
         let management_target = name == BUS_NAME
             && header.path() == Some(BUS_PATH)
             && header
@@ -186,7 +198,7 @@ impl Policy {
                 || self.call_rule_matches(name, header, context))
     }
 
-    pub fn allows_call_with_body(
+    pub fn allows_client_call_with_body(
         &self,
         name: &str,
         header: &Header,
@@ -202,18 +214,18 @@ impl Policy {
             && !management_target
             && (self.has_broad_talk_access(name, context)
                 || !self
-                    .matching_call_rules_with_body(name, header, body, context)
+                    .matching_client_call_rules_with_body(name, header, body, context)
                     .is_empty())
     }
 
-    pub fn matching_call_rules_with_body<'a>(
+    pub fn matching_client_call_rules_with_body<'a>(
         &'a self,
         name: &str,
         header: &Header,
         body: &[u8],
         context: PolicyContext<'a>,
     ) -> Vec<&'a MessageRule> {
-        PidPolicyMatcher::matching_call_rules_with_body(self, name, header, body, context)
+        PidPolicyMatcher::matching_client_call_rules_with_body(self, name, header, body, context)
     }
 
     pub fn allows_client_signal(&self, header: &Header, context: PolicyContext<'_>) -> bool {
@@ -221,12 +233,21 @@ impl Policy {
             return false;
         }
         match header.destination() {
-            Some(destination) => self.allows_unicast_signal(destination, context),
-            None => self.direct_talk_access(BUS_NAME, context),
+            Some(destination) => self.allows_client_unicast_signal(destination, context),
+            None => {
+                self.client_broadcast_signals
+                    .iter()
+                    .any(|rule| rule.matches(header))
+                    || self.direct_talk_access(BUS_NAME, context)
+            }
         }
     }
 
-    pub fn allows_unicast_signal(&self, destination: &str, context: PolicyContext<'_>) -> bool {
+    pub fn allows_client_unicast_signal(
+        &self,
+        destination: &str,
+        context: PolicyContext<'_>,
+    ) -> bool {
         if destination == BUS_NAME {
             return self.direct_talk_access(destination, context);
         }
@@ -236,8 +257,8 @@ impl Policy {
 
     pub fn allows_backend_inbound(&self, header: &Header, context: PolicyContext<'_>) -> bool {
         let rules = match header.kind() {
-            MessageKind::MethodCall => &self.callbacks,
-            MessageKind::Signal if header.destination().is_some() => &self.unicast_signals,
+            MessageKind::MethodCall => &self.backend_callbacks,
+            MessageKind::Signal if header.destination().is_some() => &self.backend_unicast_signals,
             _ => return false,
         };
         let Some(destination) = header.destination() else {
@@ -374,16 +395,16 @@ impl Policy {
         Some(candidates)
     }
 
-    pub fn allows_broadcast_signal(
+    pub fn allows_backend_broadcast_signal(
         &self,
         message: MatchMessage<'_>,
         session: &SessionPolicyState,
         context: PolicyContext<'_>,
     ) -> bool {
-        self.allows_broadcast_signal_with_virtual_sender(message, session, context, None)
+        self.allows_backend_broadcast_signal_with_virtual_sender(message, session, context, None)
     }
 
-    pub fn allows_broadcast_signal_with_virtual_sender(
+    pub fn allows_backend_broadcast_signal_with_virtual_sender(
         &self,
         message: MatchMessage<'_>,
         session: &SessionPolicyState,
@@ -431,14 +452,14 @@ impl Policy {
         };
         sender_access.is_some_and(|level| level >= AccessLevel::Talk)
             || self
-                .broadcasts
+                .backend_broadcast_signals
                 .iter()
                 .any(|rule| rule.matches_identity(sender, message.header, process_id))
             || (snapshot_complete
                 && context.owners.names_owned_by(sender).any(|owned_name| {
                     let visible_name =
                         PidPolicyMatcher::visible_name_for_source(owned_name, context);
-                    self.broadcasts.iter().any(|rule| {
+                    self.backend_broadcast_signals.iter().any(|rule| {
                         rule.matches_identity(
                             visible_name,
                             message.header,
@@ -584,11 +605,11 @@ impl Policy {
     ) -> Option<AccessLevel> {
         let process_id = PidPolicyMatcher::process_id_for_source_name(owner_name, context);
         (self
-            .calls
+            .client_calls
             .iter()
             .any(|rule| rule.selector().matches_identity(name, process_id))
             || self
-                .broadcasts
+                .backend_broadcast_signals
                 .iter()
                 .any(|rule| rule.selector().matches_identity(name, process_id)))
         .then_some(AccessLevel::Talk)
@@ -612,7 +633,7 @@ impl Policy {
     }
 
     fn call_rule_matches(&self, name: &str, header: &Header, context: PolicyContext<'_>) -> bool {
-        self.calls.iter().any(|rule| {
+        self.client_calls.iter().any(|rule| {
             rule.matches_identity(
                 name,
                 header,
@@ -623,7 +644,7 @@ impl Policy {
             )
         }) || context.owners.names_owned_by(name).any(|owned_name| {
             let visible_name = PidPolicyMatcher::visible_name_for_source(owned_name, context);
-            self.calls.iter().any(|rule| {
+            self.client_calls.iter().any(|rule| {
                 rule.matches_identity(
                     visible_name,
                     header,

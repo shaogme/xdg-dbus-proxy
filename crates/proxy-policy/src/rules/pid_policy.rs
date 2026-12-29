@@ -21,16 +21,16 @@ impl PidPolicyMatcher {
         for pattern in policy.own_patterns() {
             Self::add_pid_pattern(&mut patterns, pattern);
         }
-        for rule in policy.call_rules() {
+        for rule in policy.client_call_rules() {
             Self::add_pid_selector(&mut patterns, rule.selector());
         }
-        for rule in policy.broadcast_rules() {
+        for rule in policy.backend_broadcast_signal_rules() {
             Self::add_pid_selector(&mut patterns, rule.selector());
         }
         for rule in policy
-            .callback_rules()
+            .backend_callback_rules()
             .iter()
-            .chain(policy.unicast_signal_rules())
+            .chain(policy.backend_unicast_signal_rules())
         {
             Self::add_pid_selector(&mut patterns, rule.sender_selector());
             if let Some(pattern) = rule.destination_selector().well_known_pattern() {
@@ -82,7 +82,7 @@ impl PidPolicyMatcher {
             .filter(|process_id| *process_id > 0)
     }
 
-    pub(super) fn matching_call_rules_with_body<'a>(
+    pub(super) fn matching_client_call_rules_with_body<'a>(
         policy: &'a Policy,
         name: &str,
         header: &Header,
@@ -99,7 +99,7 @@ impl PidPolicyMatcher {
             return Vec::new();
         }
         let mut candidates = policy
-            .call_rules()
+            .client_call_rules()
             .iter()
             .filter(|rule| {
                 rule.matches_identity(
@@ -114,7 +114,7 @@ impl PidPolicyMatcher {
             .collect::<Vec<_>>();
         for owned_name in context.owners.names_owned_by(name) {
             let visible_name = Self::visible_name_for_source(owned_name, context);
-            candidates.extend(policy.call_rules().iter().filter(|rule| {
+            candidates.extend(policy.client_call_rules().iter().filter(|rule| {
                 rule.matches_identity(
                     visible_name,
                     header,

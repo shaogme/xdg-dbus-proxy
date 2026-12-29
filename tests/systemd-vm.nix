@@ -42,7 +42,7 @@ let
             see = [
               { kind = "exact"; base = "org.example.VMFixture"; }
             ];
-            calls = [
+            client_calls = [
               {
                 name = { kind = "exact"; base = "org.example.VMFixture"; };
                 path = { kind = "exact"; value = "/org/example/VMFixture"; };

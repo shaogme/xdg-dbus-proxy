@@ -63,8 +63,9 @@ repeated where noted.
 | `--activation-start=NAME` | Allow explicit starts and calls that trigger activation for an exact well-known name or `NAME.*` namespace. Repeatable. |
 | `--activation-list=NAME` | Show an exact well-known name or `NAME.*` namespace in `ListActivatableNames`. Repeatable. |
 | `--own=NAME` | Grant `OWN` access to a name pattern. Repeatable. |
-| `--call=NAME=RULE` | Add a method-call rule. `NAME` may be a well-known name pattern or `:*`. Repeatable; any matching rule can authorize the call. |
-| `--broadcast=NAME=RULE` | Add a broadcast-signal rule. `NAME` may be a well-known name pattern or `:*`. Repeatable; any matching rule can authorize the signal, subject to a client match subscription. |
+| `--client-call=NAME=RULE` | Add a client-to-backend method-call rule. `NAME` may be a well-known name pattern or `:*`. Repeatable; any matching rule can authorize the call. |
+| `--client-broadcast-signal=INTERFACE.MEMBER[@PATH]` | Add a client-to-backend broadcast-signal rule. Interface and member are required; path is optional and may end in `/*` for a namespace. Repeatable. No client `AddMatch` subscription is required. |
+| `--backend-broadcast-signal=NAME=RULE` | Add a backend-to-client broadcast-signal rule. `NAME` may be a well-known name pattern or `:*`. Repeatable; delivery still requires a matching client `AddMatch` subscription. |
 | `--auth-identity=proxy` or `--auth-identity=peer` | Select the identity used to authenticate to the backend. The default is `proxy`. |
 | `--remove-stale-socket` | Allow removal of a verified stale socket at this listener path. |
 
@@ -87,8 +88,9 @@ The PID must be a positive canonical ASCII decimal number that fits `u32`;
 zero, leading zeros, and overflow are invalid. The item ID must contain one or
 more ASCII decimal digits. It may have leading zeros and is not converted to an
 integer. Extra fields are invalid. Route and deny rules use this shape without
-querying an owner, so routing can happen before a service starts. Access, call,
-and broadcast rules, plus callback and unicast-signal sender selectors,
+querying an owner, so routing can happen before a service starts. Access,
+client-call, and backend-broadcast rules, plus backend callback and
+unicast-signal sender selectors,
 compare the name PID with the resolved owner-side PID. The current client's
 names use the accepted socket's host-visible PID; other owners use the PID
 recorded by the backend owner tracker. Callback and unicast-signal destination
@@ -106,8 +108,8 @@ name-pattern kind from `pid_suffix` to `pid_id` and keep top-level
 
 Patterns do not match unique names such as `:1.42`. Policy selectors also
 accept `:*`, which matches every valid unique name. It is accepted only by
-`--see`, `--talk`, `--call`, and `--broadcast`; `--own` remains limited to
-well-known name patterns. In JSON, `{ "kind": "unique" }` is also accepted
+`--see`, `--talk`, `--client-call`, and `--backend-broadcast-signal`; `--own`
+remains limited to well-known name patterns. In JSON, `{ "kind": "unique" }` is also accepted
 for callback and unicast-signal sender selectors, and separately for their
 client destination selector. The selector is policy syntax and is never
 treated as a D-Bus name or route destination. In a multi-backend proxy, sender
@@ -132,7 +134,7 @@ permission:
 Service activation has separate `start` and `list` permissions. `start`
 authorizes `StartServiceByName` even when the target already has an owner. It
 also gates a method call to an unowned well-known name, which must separately
-pass ordinary `TALK` or `calls` authorization. Calls to owned services do not
+pass ordinary `TALK` or `client_calls` authorization. Calls to owned services do not
 need `start`. Unique destinations skip activation checks. If the owner snapshot
 is incomplete, calls to well-known names fail closed.
 
@@ -148,16 +150,17 @@ Backend-initiated method calls and unicast signals can target the client's
 backend unique name or a well-known name currently owned by the client on that
 backend. The proxy checks target ownership separately from sender access. An
 explicit sender `TALK` grant authorizes either message type. Otherwise a
-matching JSON `callbacks` or `unicast_signals` rule authorizes only that
-message type. Unknown or transferred ownership is denied, and owner-dependent
+matching JSON `backend_callbacks` or `backend_unicast_signals` rule authorizes
+only that message type. Unknown or transferred ownership is denied, and owner-dependent
 checks fail closed while an owner snapshot is pending or has failed.
 
-Detailed call and broadcast rules grant narrower permissions. A rule's name
+`client_calls` and `backend_broadcast_signals` grant narrower permissions. A rule's name
 and each configured method, path, interface, or member field must match.
 Repeating a rule option adds an alternative.
 
-JSON `callbacks` rules authorize backend method calls addressed to the current
-client. `unicast_signals` rules authorize backend signals with a destination.
+JSON `backend_callbacks` rules authorize backend method calls addressed to the
+current client. `backend_unicast_signals` rules authorize backend signals with
+a destination.
 Each rule requires `sender`, `destination`, `interface`, and `member`; `path`
 is optional. All fields match together, and rules within an array are
 alternatives. Sender selectors have the same exact, namespace, PID-ID, and
@@ -182,14 +185,17 @@ when present, it is an exact object path unless it ends in `/*`, which matches
 that path and descendants on a slash boundary. For example:
 
 ```text
---call=org.example.Control=org.example.Control1.Reload@/org/example/Control
---call=org.example.Service=org.example.Service1.*@/org/example/Service/*
---broadcast=org.example.Events=org.example.Events1.Changed@/org/example/Events
+--client-call=org.example.Control=org.example.Control1.Reload@/org/example/Control
+--client-call=org.example.Service=org.example.Service1.*@/org/example/Service/*
+--backend-broadcast-signal=org.example.Events=org.example.Events1.Changed@/org/example/Events
+--client-broadcast-signal=com.canonical.dbusmenu.LayoutUpdated@/com/canonical/dbusmenu
 ```
 
-Call rules apply to method calls. Broadcast rules apply to destination-less
-signals from the matching sender; clients must also have registered a D-Bus
-match rule for the signal.
+Call rules apply to method calls. Backend broadcast rules apply to
+destination-less signals from the matching sender; clients must also have
+registered a D-Bus match rule for the signal. `--client-broadcast-signal`
+requires `INTERFACE.MEMBER` and accepts an optional `@PATH`; it does not
+require a client match subscription.
 
 ### Backend addresses and authentication identity
 
@@ -228,8 +234,8 @@ xdg-dbus-proxy \
   --filter \
   --see=org.example.Status \
   --talk=org.example.Control \
-  --call=org.example.Control=org.example.Control1.Reload@/org/example/Control \
-  --broadcast=org.example.Events=org.example.Events1.Changed@/org/example/Events
+  --client-call=org.example.Control=org.example.Control1.Reload@/org/example/Control \
+  --backend-broadcast-signal=org.example.Events=org.example.Events1.Changed@/org/example/Events
 ```
 
 Add `--fd=3` before the address pair when a supervisor needs a readiness
@@ -350,8 +356,13 @@ static policy, and dynamic policy.
 
 ### Filter policy fields
 
-The `policy` object may contain `see`, `talk`, `activation`, `own`, `calls`,
-`broadcasts`, `callbacks`, and `unicast_signals`. The optional `activation`
+Direction is relative to the proxy endpoints: `client` is the application
+connected to the local listener, and `backend` is the D-Bus bus reached by the
+proxy.
+
+The `policy` object may contain `see`, `talk`, `activation`, `own`,
+`client_calls`, `client_broadcast_signals`, `backend_broadcast_signals`,
+`backend_callbacks`, and `backend_unicast_signals`. The optional `activation`
 object contains independent `start` and `list` arrays. Each selector has
 `kind` set to `exact` or `namespace`, a well-known `base`, and an optional
 configured `backend`. PID-ID patterns and unique names are not accepted.
@@ -376,13 +387,32 @@ Portal calls:
 }
 ```
 
-Add a narrow `calls` rule if a client also needs a particular Portal method.
+Add a narrow `client_calls` rule if a client also needs a particular Portal method.
 
-Call rules require `name` and may specify `path`, `interface`, `member`,
-`return_signature`, and `arguments`. Broadcast rules require `name` and may
+`client_calls` rules require `name` and may specify `path`, `interface`, `member`,
+`return_signature`, and `arguments`. `backend_broadcast_signals` rules require `name` and may
 specify `path`, `interface`, and `member`. An exact path object looks like
 `{ "kind": "exact", "value": "/org/example/Control" }`; a namespace path
 matches that object path and descendants on slash boundaries.
+
+`client_broadcast_signals` rules require `interface` and `member`, and may
+specify `path`. They authorize only destination-less signals sent from the
+client to its backend. For example, to allow a menu client to send
+`LayoutUpdated`:
+
+```json
+"client_broadcast_signals": [
+  {
+    "path": { "kind": "exact", "value": "/com/canonical/dbusmenu" },
+    "interface": "com.canonical.dbusmenu",
+    "member": "LayoutUpdated"
+  }
+]
+```
+
+A client broadcast rule does not authorize client signals with a destination.
+Backend-originated broadcasts use `backend_broadcast_signals` and still
+require a matching client subscription.
 
 An example call rule:
 
@@ -414,9 +444,9 @@ allows ordinary calls without a detailed call rule, but never grants service
 activation. Start rules apply to explicit `StartServiceByName` and unowned
 well-known method destinations. When a method call is to an unowned service,
 both the start rule and normal call authorization must pass. A dynamic policy
-service is consulted for a matching detailed call rule when broad access has
-not already authorized the call. Broadcast rules also require a matching
-client `AddMatch` subscription.
+service is consulted for a matching detailed client-call rule when broad access
+has not already authorized the call. Backend broadcast rules require a
+matching client `AddMatch` subscription.
 
 ### Dynamic policy
 
@@ -533,7 +563,7 @@ include duration and the frame and byte totals forwarded in each direction.
         "talk": [
           { "kind": "exact", "base": "org.example.Control" }
         ],
-        "calls": [
+        "client_calls": [
           {
             "name": { "kind": "exact", "base": "org.example.Isolated.Manager" },
             "path": { "kind": "exact", "value": "/org/example/Isolated/Manager" },
