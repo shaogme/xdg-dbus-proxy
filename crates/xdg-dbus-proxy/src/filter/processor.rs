@@ -389,6 +389,7 @@ impl FilterProcessor {
         &mut self,
         frame: Frame,
         descriptors: Vec<OwnedFd>,
+        client_virtual_sender: Option<&str>,
     ) -> Result<Vec<OutboundFrame>> {
         let mut context = BackendFrameContext {
             backend: &self.backend,
@@ -398,6 +399,7 @@ impl FilterProcessor {
             session_id: self.session_id,
             owners: &self.owners,
             session: &mut self.session,
+            client_virtual_sender,
             client_unique_name: &mut self.client_unique_name,
             client_host_process_id: self.client_host_process_id,
             client_namespace_process_id: self.client_namespace_process_id,
@@ -417,6 +419,48 @@ impl FilterProcessor {
             return BackendFrameProcessor::process_backend_reply(&mut context, frame, descriptors);
         }
         BackendFrameProcessor::process_backend_message(&mut context, frame, descriptors)
+    }
+
+    pub(super) fn process_with_virtual_sender<'a>(
+        &'a mut self,
+        direction: FrameDirection,
+        frame: Frame,
+        descriptors: Vec<OwnedFd>,
+        client_virtual_sender: Option<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<OutboundFrame>>> + Send + 'a>> {
+        Box::pin(async move {
+            let now = Instant::now();
+            self.expire_reply_state(now);
+            let log_header = frame.header().clone();
+            let output = match direction {
+                FrameDirection::ClientToBackend => {
+                    self.process_client_frame(frame, descriptors).await
+                }
+                FrameDirection::BackendToClient | FrameDirection::BackendToClientAt(_) => {
+                    self.process_backend_frame(frame, descriptors, client_virtual_sender.as_deref())
+                }
+            }?;
+            for outbound in &output {
+                let forwarded = match direction {
+                    FrameDirection::ClientToBackend => matches!(
+                        outbound.destination(),
+                        FrameDestination::Backend | FrameDestination::BackendAt(_)
+                    ),
+                    FrameDirection::BackendToClient | FrameDirection::BackendToClientAt(_) => {
+                        outbound.destination() == FrameDestination::Client
+                    }
+                };
+                if forwarded {
+                    self.log_forwarded_frame(
+                        FrameLogDirection::label(direction),
+                        outbound.bytes().len(),
+                        &log_header,
+                        Some(&self.backend),
+                    );
+                }
+            }
+            Ok(output)
+        })
     }
 
     fn allocate_backend_serial(&mut self) -> Result<u32> {
@@ -446,39 +490,7 @@ impl FrameProcessor for FilterProcessor {
         frame: Frame,
         descriptors: Vec<OwnedFd>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<OutboundFrame>>> + Send + 'a>> {
-        Box::pin(async move {
-            let now = Instant::now();
-            self.expire_reply_state(now);
-            let log_header = frame.header().clone();
-            let output = match direction {
-                FrameDirection::ClientToBackend => {
-                    self.process_client_frame(frame, descriptors).await
-                }
-                FrameDirection::BackendToClient | FrameDirection::BackendToClientAt(_) => {
-                    self.process_backend_frame(frame, descriptors)
-                }
-            }?;
-            for outbound in &output {
-                let forwarded = match direction {
-                    FrameDirection::ClientToBackend => matches!(
-                        outbound.destination(),
-                        FrameDestination::Backend | FrameDestination::BackendAt(_)
-                    ),
-                    FrameDirection::BackendToClient | FrameDirection::BackendToClientAt(_) => {
-                        outbound.destination() == FrameDestination::Client
-                    }
-                };
-                if forwarded {
-                    self.log_forwarded_frame(
-                        FrameLogDirection::label(direction),
-                        outbound.bytes().len(),
-                        &log_header,
-                        Some(&self.backend),
-                    );
-                }
-            }
-            Ok(output)
-        })
+        self.process_with_virtual_sender(direction, frame, descriptors, None)
     }
 }
 

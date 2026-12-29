@@ -619,12 +619,21 @@ impl MultiFilterProcessor {
         descriptors: Vec<OwnedFd>,
     ) -> Result<Vec<OutboundFrame>> {
         self.sync_unique_name_additions()?;
+        let client_virtual_sender = frame
+            .header()
+            .sender()
+            .and_then(|sender| {
+                self.virtual_bus
+                    .client_name_for_backend_unique_name(&self.backend_names[backend_index], sender)
+            })
+            .map(str::to_owned);
         let owner_change = VirtualBusState::decode_owner_change(&frame)?;
         let mut outputs = self.processors[backend_index]
-            .process(
+            .process_with_virtual_sender(
                 FrameDirection::BackendToClientAt(backend_index),
                 frame,
                 descriptors,
+                client_virtual_sender,
             )
             .await?;
         self.sync_unique_name_additions()?;
@@ -812,7 +821,7 @@ mod tests {
         AccessLevel, ActivationRule, AliasSpec, NameOwnerChange, NamePattern, NamePatternKind,
         Policy, RouteRule, Router, SharedOwnerTracker,
     };
-    use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor};
+    use proxy_transport::{FrameDestination, FrameDirection, FrameProcessor, OutboundFrame};
     use tokio::time::sleep;
 
     use super::MultiFilterProcessor;
@@ -1069,6 +1078,20 @@ mod tests {
                 .interface("org.example.Signal")
                 .member("Changed")
                 .sender("org.example.Service")
+                .build()
+                .unwrap(),
+            4096,
+        )
+        .unwrap()
+    }
+
+    fn signal_from(sender: &str) -> Frame {
+        Frame::parse(
+            MessageBuilder::new(MessageKind::Signal, 50, ByteOrder::Little)
+                .path("/org/example/Signal")
+                .interface("org.example.Signal")
+                .member("Changed")
+                .sender(sender)
                 .build()
                 .unwrap(),
             4096,
@@ -2376,6 +2399,14 @@ mod tests {
                 Some(String::from(":1.52")),
             ))
             .unwrap();
+        multi.processors[container_index]
+            .owner_tracker()
+            .observe_change(NameOwnerChange::new(
+                "org.example.Service",
+                None,
+                Some(String::from(":1.52")),
+            ))
+            .unwrap();
         multi.sync_unique_name_additions().unwrap();
         let virtual_name = multi
             .virtual_bus
@@ -2396,7 +2427,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let forwarded_rule_for = |destination| {
+        let forwarded_rule_for = |outputs: &[OutboundFrame], destination| {
             outputs
                 .iter()
                 .find(|output| output.destination() == destination)
@@ -2407,11 +2438,11 @@ mod tests {
                 })
         };
         assert_eq!(
-            forwarded_rule_for(FrameDestination::BackendAt(host_index)).unwrap(),
+            forwarded_rule_for(&outputs, FrameDestination::BackendAt(host_index)).unwrap(),
             client_rule
         );
         assert_eq!(
-            forwarded_rule_for(FrameDestination::BackendAt(container_index)).unwrap(),
+            forwarded_rule_for(&outputs, FrameDestination::BackendAt(container_index)).unwrap(),
             backend_rule
         );
 
@@ -2466,6 +2497,34 @@ mod tests {
                 .has_subscription(&MatchRule::parse(&client_rule).unwrap())
         );
 
+        let container_signal = signal_from(":1.52");
+        let delivered = multi
+            .process(
+                FrameDirection::BackendToClientAt(container_index),
+                container_signal,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].destination(), FrameDestination::Client);
+        let delivered = Frame::parse(delivered[0].bytes().to_vec(), 4096).unwrap();
+        assert_eq!(delivered.header().sender(), Some(virtual_name.as_str()));
+
+        let other_backend_signal = multi
+            .process(
+                FrameDirection::BackendToClientAt(host_index),
+                signal_from(":1.52"),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            other_backend_signal
+                .iter()
+                .all(|output| output.destination() != FrameDestination::Client)
+        );
+
         let outputs = multi
             .process(
                 FrameDirection::ClientToBackend,
@@ -2474,6 +2533,14 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(
+            forwarded_rule_for(&outputs, FrameDestination::BackendAt(host_index)).unwrap(),
+            client_rule
+        );
+        assert_eq!(
+            forwarded_rule_for(&outputs, FrameDestination::BackendAt(container_index)).unwrap(),
+            backend_rule
+        );
         for (backend_index, client_unique_name) in
             [(host_index, ":1.20"), (container_index, ":1.51")]
         {
@@ -2503,6 +2570,19 @@ mod tests {
                 .session()
                 .subscription_count(),
             0
+        );
+        let delivered_after_remove = multi
+            .process(
+                FrameDirection::BackendToClientAt(container_index),
+                signal_from(":1.52"),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            delivered_after_remove
+                .iter()
+                .all(|output| output.destination() != FrameDestination::Client)
         );
     }
 

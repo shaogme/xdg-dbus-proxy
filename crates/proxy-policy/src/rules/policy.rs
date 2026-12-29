@@ -380,6 +380,16 @@ impl Policy {
         session: &SessionPolicyState,
         context: PolicyContext<'_>,
     ) -> bool {
+        self.allows_broadcast_signal_with_virtual_sender(message, session, context, None)
+    }
+
+    pub fn allows_broadcast_signal_with_virtual_sender(
+        &self,
+        message: MatchMessage<'_>,
+        session: &SessionPolicyState,
+        context: PolicyContext<'_>,
+        client_virtual_sender: Option<&str>,
+    ) -> bool {
         if message.header.kind() != MessageKind::Signal || message.header.destination().is_some() {
             return false;
         }
@@ -399,6 +409,9 @@ impl Policy {
                     sender_names.push(visible_name);
                 }
             }
+        }
+        if let Some(client_virtual_sender) = client_virtual_sender {
+            sender_names.push(client_virtual_sender);
         }
         if !session.has_matching_subscription_with_sender_names(message, &sender_names) {
             return false;

@@ -568,7 +568,6 @@ impl VirtualBusState {
             .map(|(_, backend_name)| backend_name.to_owned())
     }
 
-    #[cfg(test)]
     pub(super) fn client_name_for_backend_unique_name(
         &self,
         backend: &str,

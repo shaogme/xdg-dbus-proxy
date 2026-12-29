@@ -102,6 +102,9 @@ The real-bus cases exercise:
   `sloppy_names` configuration and `--sloppy-names` options report their
   migration paths.
 - Delivery of a signal addressed to a unique name only to its target session.
+- Multi-backend virtual unique-name `AddMatch` delivery on the mapped backend,
+  rejection of the same broadcast from another backend, and effective
+  `RemoveMatch` cleanup.
 - Hidden-name behavior for management queries, `ListQueuedOwners` requiring
   SEE, and OWN granting only `RequestName` and `ReleaseName`.
 - Alias translation in bus-management replies and owner-change events.

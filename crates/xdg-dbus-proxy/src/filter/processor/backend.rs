@@ -36,6 +36,7 @@ pub(super) struct BackendFrameContext<'a> {
     pub(super) session_id: u64,
     pub(super) owners: &'a SharedOwnerTracker,
     pub(super) session: &'a mut SessionPolicyState,
+    pub(super) client_virtual_sender: Option<&'a str>,
     pub(super) client_unique_name: &'a mut Option<String>,
     pub(super) client_host_process_id: Option<u32>,
     pub(super) client_namespace_process_id: Option<u32>,
@@ -279,13 +280,14 @@ impl BackendFrameProcessor {
                                 _ => None,
                             })
                             .collect::<Vec<_>>();
-                        context.policy.allows_broadcast_signal(
+                        context.policy.allows_broadcast_signal_with_virtual_sender(
                             MatchMessage {
                                 header,
                                 arguments: &arguments,
                             },
                             context.session,
                             policy_context,
+                            context.client_virtual_sender,
                         )
                     }
                 };

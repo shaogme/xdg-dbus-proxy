@@ -310,9 +310,13 @@ backend's local view.
 deliver matching broadcasts. Match rules are rewritten for backend aliases
 and unique-name mappings. The operation is coordinated across backends; if a
 partial fanout fails, successful changes are compensated where possible. A
-client signal without a destination is copied to each backend, with policy
-checked at each backend processor. `ListActivatableNames` results are
-aggregated, translated, deduplicated, and policy-filtered.
+client virtual unique name is included as a subscription-match candidate for
+broadcasts from its mapped backend. This candidate is only used for matching
+the client's registered subscription; authorization continues to use the
+backend sender identity and its backend owner data. A client signal without a
+destination is copied to each backend, with policy checked at each backend
+processor. `ListActivatableNames` results are aggregated, translated,
+deduplicated, and policy-filtered.
 
 ## Dynamic policy service
 
