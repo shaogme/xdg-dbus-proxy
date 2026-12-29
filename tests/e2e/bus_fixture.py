@@ -5,6 +5,7 @@ import asyncio
 import os
 
 from dbus_next import Message, MessageType
+from dbus_next.constants import MessageFlag
 from dbus_next.aio import MessageBus
 from dbus_next.service import ServiceInterface, method, signal
 
@@ -53,6 +54,19 @@ class Fixture(ServiceInterface):
     @method()
     def DynamicMismatch(self, value: "s") -> "s":
         return f"unexpected-dynamic-forward:{value}"
+
+    @method()
+    def TriggerCallback(self, destination: "s") -> "":
+        self.bus.send(
+            Message(
+                destination=destination,
+                path="/org/example/Client",
+                interface="org.example.Client",
+                member="Quit",
+                message_type=MessageType.METHOD_CALL,
+                flags=MessageFlag.NO_REPLY_EXPECTED,
+            )
+        )
 
     @method()
     def ReadFd(self, descriptor: "h") -> "s":

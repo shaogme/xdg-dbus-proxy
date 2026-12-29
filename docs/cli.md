@@ -88,11 +88,17 @@ zero, leading zeros, and overflow are invalid. The item ID must contain one or
 more ASCII decimal digits. It may have leading zeros and is not converted to an
 integer. Extra fields are invalid. Route and deny rules use this shape without
 querying an owner, so routing can happen before a service starts. Access, call,
-broadcast, callback, and unicast-signal rules additionally require the PID to equal the selected
-backend's reported PID for the current owner. Unknown or failed owner PID
-queries do not match. Exact and namespace policy rules do not depend on PID
-data. Aliases take the PID from the client-visible name and check it against
-the alias source owner's PID on that backend.
+and broadcast rules, plus callback and unicast-signal sender selectors,
+compare the name PID with the resolved owner-side PID. The current client's
+names use the accepted socket's host-visible PID; other owners use the PID
+recorded by the backend owner tracker. Callback and unicast-signal destination
+selectors first require the selected backend to confirm that the name belongs
+to this client,
+then compare the visible name PID with the client's namespace PID from `NSpid`.
+Missing or zero namespace PID data fails closed without a host-PID fallback.
+Exact, namespace, and unique destination selectors do not use PID data. Aliases
+match the client-visible name while retaining the source-owner check on that
+backend.
 
 The old CLI form `BASE-*` is rejected; use `BASE-*-*`. In JSON, change the
 name-pattern kind from `pid_suffix` to `pid_id` and keep top-level
@@ -305,11 +311,16 @@ Each route has a `name` pattern and a `backend` identifier:
 Name-pattern kinds are `exact`, `namespace`, and `pid_id`. Namespace patterns
 match the base and dotted descendants. `pid_id` patterns match exactly
 `BASE-PID-ID`, with a canonical positive `u32` PID and a nonempty ASCII decimal
-ID. Route and deny patterns use this shape alone. For access, call, broadcast,
-callback, and unicast-signal rules, the PID must also equal the current owner's process PID
-reported by that backend's D-Bus daemon. The ID does not take part in owner
-identity checks. Missing, failed, or stale owner PID data makes the rule fail
-closed. Exact and namespace policy patterns do not depend on PID data. Route
+ID. Route and deny patterns use this shape alone. Access, call, and broadcast
+rules, plus callback and unicast-signal sender selectors, compare the PID with
+the resolved owner-side PID: the accepted socket's host-visible PID for the
+current client, and the backend owner tracker's PID for other owners. For a
+callback or unicast-signal well-known destination, the selected backend must
+confirm that
+the source name belongs to the current client, then the PID is compared with
+the client's namespace PID from trusted `NSpid` data. Missing or zero
+namespace PID data fails closed. The ID does not take part in identity checks.
+Exact and namespace policy patterns do not depend on PID data. Route
 patterns with equal specificity may not overlap. When patterns of different
 specificity match, the more specific pattern wins. Names that match `deny` are
 rejected before route selection. Calls with no destination use

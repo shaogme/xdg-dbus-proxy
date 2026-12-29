@@ -155,6 +155,151 @@ class LinuxBoundaryTests(E2ECase):
         process.wait(timeout=TIMEOUT_SECONDS)
         self.assertEqual(process.returncode, 0, self.process_log(process))
 
+    def test_pid_id_callback_target_uses_the_clients_pid_namespace_pid(self):
+        unshare = shutil.which("unshare")
+        if unshare is None:
+            self.skipTest("util-linux unshare is unavailable")
+
+        probe = self.launch(
+            "callback-pid-namespace-probe",
+            [
+                unshare,
+                "--user",
+                "--map-root-user",
+                "--pid",
+                "--fork",
+                "--",
+                sys.executable,
+                "-c",
+                "import os; raise SystemExit(os.getpid() != 1)",
+            ],
+        )
+        probe.wait(timeout=TIMEOUT_SECONDS)
+        if probe.returncode != 0:
+            self.skipTest(
+                "the environment cannot create a user and PID namespace: "
+                + self.process_log(probe)
+            )
+
+        backend = self.start_bus("pid-callback-backend")
+        self.start_service(backend)
+        proxy, _process = self.start_proxy(
+            [{"name": "backend", "address": backend}],
+            self.basic_proxy(
+                "pid-callback",
+                self.artifact_dir / "pid-callback.sock",
+                "backend",
+                mode="filter",
+                policy={
+                    "own": [{"kind": "namespace", "base": "org.example"}],
+                    "calls": [
+                        {
+                            "name": {"kind": "exact", "base": "org.example.Service"},
+                            "interface": "org.example.Fixture",
+                            "member": "TriggerCallback",
+                        }
+                    ],
+                    "callbacks": [
+                        {
+                            "sender": {
+                                "kind": "exact",
+                                "base": "org.example.Service",
+                            },
+                            "destination": {
+                                "kind": "pid_id",
+                                "base": "org.example.Worker",
+                            },
+                            "interface": "org.example.Client",
+                            "member": "Quit",
+                        }
+                    ],
+                },
+            ),
+        )
+        client_script = textwrap.dedent(
+            """
+            import asyncio
+            import os
+            import sys
+
+            from dbus_next import Message
+            from dbus_next.aio import MessageBus
+            from dbus_next.constants import MessageType
+            from dbus_next.service import ServiceInterface, method
+
+            class Callback(ServiceInterface):
+                def __init__(self, received):
+                    super().__init__("org.example.Client")
+                    self.received = received
+
+                @method()
+                def Quit(self) -> "":
+                    self.received.put_nowait("quit")
+
+            async def main():
+                nspid_line = next(
+                    line for line in open("/proc/self/status") if line.startswith("NSpid:")
+                )
+                namespace_ids = [int(value) for value in nspid_line.split()[1:]]
+                assert len(namespace_ids) > 1, namespace_ids
+                host_pid = namespace_ids[0]
+                namespace_pid = os.getpid()
+                assert host_pid != namespace_pid, (host_pid, namespace_pid)
+
+                bus = await MessageBus(bus_address=sys.argv[1]).connect()
+                received = asyncio.Queue()
+                bus.export("/org/example/Client", Callback(received))
+                namespace_name = f"org.example.Worker-{namespace_pid}-1"
+                host_name = f"org.example.Worker-{host_pid}-1"
+                await bus.request_name(namespace_name)
+                await bus.request_name(host_name)
+                await asyncio.sleep(0.1)
+
+                async def request_callback(name):
+                    reply = await bus.call(
+                        Message(
+                            destination="org.example.Service",
+                            path="/org/example/Fixture",
+                            interface="org.example.Fixture",
+                            member="TriggerCallback",
+                            signature="s",
+                            body=[name],
+                        )
+                    )
+                    assert reply.message_type is MessageType.METHOD_RETURN, reply
+
+                await request_callback(namespace_name)
+                assert await asyncio.wait_for(received.get(), 2) == "quit"
+                await request_callback(host_name)
+                try:
+                    await asyncio.wait_for(received.get(), 0.2)
+                except asyncio.TimeoutError:
+                    pass
+                else:
+                    raise AssertionError("callback to the host-PID target was delivered")
+                bus.disconnect()
+
+            asyncio.run(main())
+            """
+        )
+        process = self.launch(
+            "pid-callback-namespace-client",
+            [
+                unshare,
+                "--user",
+                "--map-root-user",
+                "--pid",
+                "--fork",
+                "--",
+                sys.executable,
+                "-c",
+                client_script,
+                proxy,
+            ],
+        )
+        process.wait(timeout=TIMEOUT_SECONDS)
+        self.assertEqual(process.returncode, 0, self.process_log(process))
+
     def test_auth_lines_split_one_byte_at_a_time_cross_real_bus(self):
         backend = self.start_bus()
         self.start_service(backend)

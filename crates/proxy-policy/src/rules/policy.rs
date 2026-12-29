@@ -289,7 +289,7 @@ impl Policy {
             .unwrap_or(source);
         Some((
             visible.to_owned(),
-            PidPolicyMatcher::process_id_for_source_name(source, context),
+            PidPolicyMatcher::namespace_requester_process_id(context),
         ))
     }
 

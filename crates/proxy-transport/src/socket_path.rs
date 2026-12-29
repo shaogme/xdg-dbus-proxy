@@ -945,7 +945,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn stale_probe_uses_the_pinned_parent_directory() {
+    fn socket_probe_uses_the_pinned_parent_directory() {
         let _lock = SOCKET_PATH_TEST_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -954,17 +954,32 @@ mod tests {
         let moved_parent = directory.join("moved-parent");
         fs::create_dir_all(&parent).unwrap();
         let pinned_socket = parent.join("proxy.sock");
-        drop(UnixListener::bind(&pinned_socket).unwrap());
+        let pinned_listener = UnixListener::bind(&pinned_socket).unwrap();
         let parent_fd = File::open(&parent).unwrap();
         fs::rename(&parent, &moved_parent).unwrap();
         fs::create_dir(&parent).unwrap();
         let replacement = UnixListener::bind(parent.join("proxy.sock")).unwrap();
+        pinned_listener.set_nonblocking(true).unwrap();
+        replacement.set_nonblocking(true).unwrap();
         let name = CString::new("proxy.sock").unwrap();
 
-        let error = SocketPath::connect_in_directory(parent_fd.as_raw_fd(), &name).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
-        let connected = UnixStream::connect(parent.join("proxy.sock")).unwrap();
-        drop(connected);
+        let pinned_connection = SocketPath::connect_in_directory(parent_fd.as_raw_fd(), &name)
+            .expect("probe should connect in the directory pinned by its descriptor");
+        let (pinned_accepted, _) = pinned_listener
+            .accept()
+            .expect("the pinned listener should receive the probe");
+        assert_eq!(
+            replacement.accept().unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        drop(pinned_accepted);
+        drop(pinned_connection);
+
+        let replacement_connection = UnixStream::connect(parent.join("proxy.sock")).unwrap();
+        let (replacement_accepted, _) = replacement.accept().unwrap();
+        drop(replacement_accepted);
+        drop(replacement_connection);
+        drop(pinned_listener);
         drop(replacement);
 
         fs::remove_file(moved_parent.join("proxy.sock")).unwrap();

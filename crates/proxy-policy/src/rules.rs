@@ -321,6 +321,7 @@ mod tests {
             .unwrap();
         let context = PolicyContext {
             client_host_process_id: Some(10),
+            client_namespace_process_id: Some(10),
             ..context_for_client(&owners)
         };
         let callback = inbound_frame(InboundFrameSpec {
@@ -394,10 +395,14 @@ mod tests {
 
     #[test]
     fn callback_and_unicast_signal_rules_match_separate_complete_headers() {
-        let source_sender = "org.internal.Service-42-1";
-        let source_client = "org.internal.Client-10-1";
-        let visible_sender = "org.public.Service-42-7";
-        let visible_client = "org.public.Client-10-5";
+        let source_sender = "org.internal.Service-77-1";
+        let source_client = "org.internal.Client-42-1";
+        let source_host_pid_client = "org.internal.Client-4100-1";
+        let source_other_client = "org.internal.Client-42-2";
+        let visible_sender = "org.public.Service-77-7";
+        let visible_client = "org.public.Client-42-5";
+        let visible_host_pid_client = "org.public.Client-4100-5";
+        let visible_other_client = "org.public.Client-42-7";
         let router = Router::new(
             [String::from("host"), String::from("container")],
             Some(String::from("host")),
@@ -406,6 +411,8 @@ mod tests {
             vec![
                 AliasSpec::new("host", source_sender, visible_sender),
                 AliasSpec::new("host", source_client, visible_client),
+                AliasSpec::new("host", source_host_pid_client, visible_host_pid_client),
+                AliasSpec::new("host", source_other_client, visible_other_client),
             ],
         )
         .unwrap();
@@ -414,16 +421,18 @@ mod tests {
         owners
             .apply_snapshot([
                 (String::from(source_client), String::from(":1.10")),
+                (String::from(source_host_pid_client), String::from(":1.10")),
+                (String::from(source_other_client), String::from(":1.11")),
                 (String::from(source_sender), String::from(":1.42")),
             ])
             .unwrap();
-        owners.record_process_id(":1.10", 10);
-        owners.record_process_id(":1.42", 42);
+        owners.record_process_id(":1.10", 4100);
+        owners.record_process_id(":1.42", 77);
         let context = PolicyContext {
             owners: &owners,
             client_unique_name: Some(":1.10"),
-            client_host_process_id: Some(10),
-            client_namespace_process_id: None,
+            client_host_process_id: Some(4100),
+            client_namespace_process_id: Some(42),
             router: Some(&router),
             backend: Some("host"),
         };
@@ -456,6 +465,24 @@ mod tests {
             interface: String::from("org.example.Client1"),
             member: String::from("Notify"),
         });
+        let host_pid_callback = inbound_frame(InboundFrameSpec {
+            serial: 57,
+            kind: MessageKind::MethodCall,
+            sender: String::from(":1.42"),
+            destination: String::from(source_host_pid_client),
+            path: String::from("/org/example/Client"),
+            interface: String::from("org.example.Client1"),
+            member: String::from("Notify"),
+        });
+        let other_owner_callback = inbound_frame(InboundFrameSpec {
+            serial: 58,
+            kind: MessageKind::MethodCall,
+            sender: String::from(":1.42"),
+            destination: String::from(source_other_client),
+            path: String::from("/org/example/Client"),
+            interface: String::from("org.example.Client1"),
+            member: String::from("Notify"),
+        });
         let signal = inbound_frame(InboundFrameSpec {
             serial: 51,
             kind: MessageKind::Signal,
@@ -468,6 +495,8 @@ mod tests {
         let mut policy = Policy::new();
         policy.add_callback_rule(callback_rule);
         assert!(policy.allows_backend_inbound(callback.header(), context));
+        assert!(!policy.allows_backend_inbound(host_pid_callback.header(), context));
+        assert!(!policy.allows_backend_inbound(other_owner_callback.header(), context));
         assert!(!policy.allows_backend_inbound(signal.header(), context));
 
         policy.add_unicast_signal_rule(signal_rule);
@@ -533,6 +562,175 @@ mod tests {
     }
 
     #[test]
+    fn pid_id_inbound_destinations_use_namespace_pid_and_keep_other_selectors() {
+        let target_namespace_name = "org.example.Target-42-1";
+        let target_host_name = "org.example.Target-4100-1";
+        let target_namespace_child = "org.example.Target.Child";
+        let sender_name = "org.example.Sender-4100-1";
+        let mut owners = OwnerTracker::new(8).unwrap();
+        owners.begin_snapshot().unwrap();
+        owners
+            .apply_snapshot([
+                (String::from(target_namespace_name), String::from(":1.10")),
+                (String::from(target_host_name), String::from(":1.10")),
+                (String::from(target_namespace_child), String::from(":1.10")),
+                (String::from(sender_name), String::from(":1.10")),
+            ])
+            .unwrap();
+        owners.record_process_id(":1.10", 4100);
+        let context = PolicyContext {
+            owners: &owners,
+            client_unique_name: Some(":1.10"),
+            client_host_process_id: Some(4100),
+            client_namespace_process_id: Some(42),
+            router: None,
+            backend: None,
+        };
+        let callback = inbound_frame(InboundFrameSpec {
+            serial: 80,
+            kind: MessageKind::MethodCall,
+            sender: String::from(":1.10"),
+            destination: String::from(target_namespace_name),
+            path: String::from("/org/example/Client"),
+            interface: String::from("org.example.Callback"),
+            member: String::from("Quit"),
+        });
+        let host_pid_callback = inbound_frame(InboundFrameSpec {
+            serial: 81,
+            kind: MessageKind::MethodCall,
+            sender: String::from(":1.10"),
+            destination: String::from(target_host_name),
+            path: String::from("/org/example/Client"),
+            interface: String::from("org.example.Callback"),
+            member: String::from("Quit"),
+        });
+        let namespace_callback = inbound_frame(InboundFrameSpec {
+            serial: 85,
+            kind: MessageKind::MethodCall,
+            sender: String::from(":1.10"),
+            destination: String::from(target_namespace_child),
+            path: String::from("/org/example/Client"),
+            interface: String::from("org.example.Callback"),
+            member: String::from("Quit"),
+        });
+        let signal = inbound_frame(InboundFrameSpec {
+            serial: 82,
+            kind: MessageKind::Signal,
+            sender: String::from(":1.10"),
+            destination: String::from(target_namespace_name),
+            path: String::from("/org/example/Events"),
+            interface: String::from("org.example.Events"),
+            member: String::from("Changed"),
+        });
+        let host_pid_signal = inbound_frame(InboundFrameSpec {
+            serial: 83,
+            kind: MessageKind::Signal,
+            sender: String::from(":1.10"),
+            destination: String::from(target_host_name),
+            path: String::from("/org/example/Events"),
+            interface: String::from("org.example.Events"),
+            member: String::from("Changed"),
+        });
+        let sender_selector =
+            NamePattern::new(NamePatternKind::PidId, "org.example.Sender").unwrap();
+        let destination_selector = ClientDestinationSelector::WellKnown(
+            NamePattern::new(NamePatternKind::PidId, "org.example.Target").unwrap(),
+        );
+        let callback_rule = InboundRule::new(
+            sender_selector.clone(),
+            destination_selector.clone(),
+            None,
+            "org.example.Callback",
+            "Quit",
+        )
+        .unwrap();
+        let signal_rule = InboundRule::new(
+            sender_selector,
+            destination_selector,
+            None,
+            "org.example.Events",
+            "Changed",
+        )
+        .unwrap();
+        let mut callback_policy = Policy::new();
+        callback_policy.add_callback_rule(callback_rule);
+        let mut signal_policy = Policy::new();
+        signal_policy.add_unicast_signal_rule(signal_rule);
+
+        assert!(callback_policy.allows_backend_inbound(callback.header(), context));
+        assert!(!callback_policy.allows_backend_inbound(host_pid_callback.header(), context));
+        assert!(signal_policy.allows_backend_inbound(signal.header(), context));
+        assert!(!signal_policy.allows_backend_inbound(host_pid_signal.header(), context));
+
+        for namespace_process_id in [None, Some(0)] {
+            let unavailable_context = PolicyContext {
+                client_namespace_process_id: namespace_process_id,
+                ..context
+            };
+            assert!(
+                !callback_policy.allows_backend_inbound(callback.header(), unavailable_context)
+            );
+            assert!(!signal_policy.allows_backend_inbound(signal.header(), unavailable_context));
+        }
+
+        let unavailable_context = PolicyContext {
+            client_namespace_process_id: None,
+            ..context
+        };
+        let exact_rule = InboundRule::new(
+            PolicyNameSelector::Unique,
+            ClientDestinationSelector::WellKnown(
+                NamePattern::new(NamePatternKind::Exact, target_host_name).unwrap(),
+            ),
+            None,
+            "org.example.Callback",
+            "Quit",
+        )
+        .unwrap();
+        let namespace_rule = InboundRule::new(
+            PolicyNameSelector::Unique,
+            ClientDestinationSelector::WellKnown(
+                NamePattern::new(NamePatternKind::Namespace, "org.example.Target").unwrap(),
+            ),
+            None,
+            "org.example.Callback",
+            "Quit",
+        )
+        .unwrap();
+        let unique_frame = inbound_frame(InboundFrameSpec {
+            serial: 84,
+            kind: MessageKind::MethodCall,
+            sender: String::from(":1.10"),
+            destination: String::from(":1.10"),
+            path: String::from("/org/example/Client"),
+            interface: String::from("org.example.Callback"),
+            member: String::from("Quit"),
+        });
+        let unique_rule = InboundRule::new(
+            PolicyNameSelector::Unique,
+            ClientDestinationSelector::Unique,
+            None,
+            "org.example.Callback",
+            "Quit",
+        )
+        .unwrap();
+        let mut exact_policy = Policy::new();
+        exact_policy.add_callback_rule(exact_rule);
+        assert!(
+            exact_policy.allows_backend_inbound(host_pid_callback.header(), unavailable_context)
+        );
+        let mut namespace_policy = Policy::new();
+        namespace_policy.add_callback_rule(namespace_rule);
+        assert!(
+            namespace_policy
+                .allows_backend_inbound(namespace_callback.header(), unavailable_context)
+        );
+        let mut unique_policy = Policy::new();
+        unique_policy.add_callback_rule(unique_rule);
+        assert!(unique_policy.allows_backend_inbound(unique_frame.header(), unavailable_context));
+    }
+
+    #[test]
     fn backend_inbound_owner_snapshots_and_pid_identity_fail_closed() {
         let sender_name = "org.example.Service-42-1";
         let client_name = "org.example.Client-10-1";
@@ -548,6 +746,7 @@ mod tests {
         owners.record_process_id(":1.10", 10);
         let context = PolicyContext {
             client_host_process_id: Some(10),
+            client_namespace_process_id: Some(10),
             ..context_for_client(&owners)
         };
         let rule = InboundRule::new(

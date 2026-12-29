@@ -184,10 +184,16 @@ Name patterns can match one exact well-known name, a dotted namespace such as
 matches names like `org.example.Worker-4312-1`. Routing and deny rules use this
 name shape without querying an owner. PID must be a canonical positive ASCII
 decimal number that fits `u32`; ID must be a nonempty ASCII decimal string and
-may have leading zeros or exceed `u32`. Access, call, broadcast, callback, and
-unicast-signal rules also require the PID in the name to equal the selected
-backend's reported PID for the current owner. ID does not affect that identity check. Missing or
-unknown owner PID data fails closed.
+may have leading zeros or exceed `u32`. Access, call, and broadcast rules, as
+well as callback and unicast-signal sender selectors, compare PID with the
+resolved owner-side PID: the accepted socket's host-visible PID for the
+current client, and the backend owner tracker's PID for other owners. For
+callback and unicast-signal well-known destinations, the backend must first
+confirm that
+the name belongs to the current client; the client-visible name PID is then
+compared with the client's namespace PID from trusted `NSpid` data. Missing or
+zero namespace PID data fails closed without a host-PID fallback. ID does not
+affect identity checks.
 
 To migrate an old name pattern, change the CLI form `BASE-*` to `BASE-*-*` and
 the JSON kind `pid_suffix` to `pid_id`. The configuration version remains 1.

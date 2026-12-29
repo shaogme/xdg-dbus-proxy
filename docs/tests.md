@@ -134,6 +134,11 @@ The real-bus cases exercise:
   the client's namespace PID and rejection of a different embedded PID. This
   case skips when the test environment cannot create the required user/PID
   namespace; parser and fail-closed behavior remain covered by Rust tests.
+- Backend callbacks to a client-owned PID-ID name from a nested PID namespace,
+  including delivery when host and namespace PIDs differ and rejection of an
+  owned target name embedding the host PID. This case uses a real backend
+  method call and skips when the test environment cannot create the required
+  user/PID namespace.
 - D-Bus authentication lines arriving one byte at a time, authentication
   challenge relay, idle timeout, and recovery for the next client.
 - Peer authentication using kernel credentials, rejection of unsupported
